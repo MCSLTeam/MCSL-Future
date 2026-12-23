@@ -91,6 +91,8 @@ pub fn build_router(state: Arc<ClientState>) -> Router {
             "/api/client/nodes/{id}",
             axum::routing::put(update_node).delete(delete_node),
         )
+        .route("/api/client/mirrors/{provider}", get(mirror_root))
+        .route("/api/client/mirrors/{provider}/{*rest}", get(mirror_sub))
         .route("/proxy/{daemon_id}/api/v2", get(ws_proxy))
         .route(
             "/ext/{daemon_id}/{plugin_id}/{*path}",
@@ -735,6 +737,33 @@ async fn fetch_upstream_http(
             .map_err(|e| e.to_string())?;
     }
     Ok(out)
+}
+
+async fn mirror_root(
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    State(state): State<Arc<ClientState>>,
+) -> Response {
+    if let Err(resp) = require_user(&state, &headers, None) {
+        return resp;
+    }
+    crate::mirrors::proxy_mirror(&provider, &[]).await
+}
+
+async fn mirror_sub(
+    Path((provider, rest)): Path<(String, String)>,
+    headers: HeaderMap,
+    State(state): State<Arc<ClientState>>,
+) -> Response {
+    if let Err(resp) = require_user(&state, &headers, None) {
+        return resp;
+    }
+    let parts: Vec<&str> = rest
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    crate::mirrors::proxy_mirror(&provider, &parts).await
 }
 
 async fn ws_proxy(

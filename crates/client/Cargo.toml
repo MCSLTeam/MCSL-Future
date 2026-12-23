@@ -15,6 +15,7 @@ hex.workspace = true
 jsonwebtoken.workspace = true
 mcsl-protocol.workspace = true
 rand_core.workspace = true
+reqwest.workspace = true
 rust-embed.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true

@@ -79,5 +79,11 @@ export interface MonitoringSnapshot {
   uptime_ms: number;
   os: string;
   arch: string;
+  cpu_usage_pct?: number;
+  memory_used_bytes?: number;
+  memory_total_bytes?: number;
+  disk_used_bytes?: number;
+  disk_total_bytes?: number;
+  process_count?: number;
   instance_count: number;
 }

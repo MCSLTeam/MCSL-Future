@@ -11,7 +11,6 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  PlusCircle,
   Server,
   Settings,
   Sun,
@@ -28,7 +27,6 @@ const NAV_ITEMS: Array<{ to: string; labelKey: TranslationKey; icon: typeof Home
   [
     { to: "/", labelKey: "nav.home", icon: Home, end: true },
     { to: "/instances", labelKey: "nav.instances", icon: Server },
-    { to: "/create", labelKey: "nav.create", icon: PlusCircle },
     { to: "/daemons", labelKey: "nav.daemons", icon: Workflow },
     { to: "/downloads", labelKey: "nav.downloads", icon: Download },
     { to: "/extensions", labelKey: "nav.extensions", icon: Blocks },
@@ -55,7 +53,6 @@ const MOBILE_MORE_ITEMS: Array<{
   labelKey: TranslationKey;
   icon: typeof Home;
 }> = [
-  { to: "/create", labelKey: "nav.create", icon: PlusCircle },
   { to: "/downloads", labelKey: "nav.downloads", icon: Download },
   { to: "/extensions", labelKey: "nav.extensions", icon: Blocks },
   ...FOOTER_ITEMS,
@@ -64,6 +61,7 @@ const MOBILE_MORE_ITEMS: Array<{
 const ROUTE_TITLES: Record<string, TranslationKey> = {
   "/": "home.title",
   "/instances": "instances.title",
+  "/instances/new": "create.title",
   "/create": "create.title",
   "/daemons": "daemons.title",
   "/downloads": "downloads.title",
@@ -96,7 +94,8 @@ export function AppShell() {
   const slotRefs = useRef<Array<HTMLDivElement | null>>([]);
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
-  const isDetailPage = location.pathname.startsWith("/instances/");
+  const isDetailPage =
+    location.pathname.startsWith("/instances/") && location.pathname !== "/instances/new";
   const isMoreRouteActive = MOBILE_MORE_ITEMS.some((item) => isPathActive(item.to));
 
   const measureSlots = () => {

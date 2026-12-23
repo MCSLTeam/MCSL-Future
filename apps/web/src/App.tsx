@@ -7,7 +7,8 @@ import { AppShell } from "./layout/AppShell.tsx";
 import { AuthGate } from "./pages/AuthGate.tsx";
 import { CreateInstancePage } from "./pages/CreateInstancePage.tsx";
 import { DaemonsPage } from "./pages/DaemonsPage.tsx";
-import { DownloadsPage, ExtensionsPage } from "./pages/EcosystemPages.tsx";
+import { DownloadsPage } from "./pages/DownloadsPage.tsx";
+import { ExtensionsPage } from "./pages/EcosystemPages.tsx";
 import { FirstSetupPage } from "./pages/FirstSetupPage.tsx";
 import { HomePage } from "./pages/HomePage.tsx";
 import { InstanceDetailPage } from "./pages/InstanceDetailPage.tsx";
@@ -81,8 +82,9 @@ export function App() {
             <Route element={<AppShell />}>
               <Route path="/" element={<HomePage />} />
               <Route path="/instances" element={<InstancesPage />} />
+              <Route path="/instances/new" element={<CreateInstancePage />} />
               <Route path="/instances/:id" element={<InstanceDetailPage />} />
-              <Route path="/create" element={<CreateInstancePage />} />
+              <Route path="/create" element={<Navigate to="/instances/new" replace />} />
               <Route path="/daemons" element={<DaemonsPage />} />
               <Route path="/downloads" element={<DownloadsPage />} />
               <Route path="/extensions" element={<ExtensionsPage />} />

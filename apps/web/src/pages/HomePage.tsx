@@ -70,7 +70,7 @@ export function HomePage() {
       <Card className="p-6">
         <h2 className="text-sm font-semibold">{t("home.quick_actions")}</h2>
         <div className="mt-4 flex flex-wrap gap-3">
-          <Link to="/create">
+          <Link to="/instances/new">
             <Button variant="primary">
               <PlusCircle className="h-4 w-4" />
               {t("nav.create")}

@@ -1,0 +1,218 @@
+/**
+ * Open extensibility adapter & registry for Resource Download Providers.
+ * Built-in WPF mirrors (`FastMirror`, `MCSLSync`, `MSLAPI`, `PolarsMirror`) proxy through
+ * `/api/client/mirrors/{provider}/...` to avoid browser CORS blocks; plugin providers can
+ * register custom adapters at runtime without modifying `DownloadsPage`.
+ */
+
+import { useAuthStore } from "../stores/authStore.ts";
+
+export interface CoreSummary {
+  id: string;
+  name: string;
+  tag?: string;
+  description?: string;
+  homepage?: string;
+  recommended?: boolean;
+  versions?: string[];
+}
+
+export interface BuildSummary {
+  id: string;
+  label: string;
+  mcVersion?: string;
+  filename: string;
+  sha1?: string;
+  downloadUrl?: string;
+}
+
+export interface DownloadProviderAdapter {
+  id: string;
+  displayName: string;
+  descriptionEn: string;
+  descriptionZh: string;
+  fetchCores: () => Promise<CoreSummary[]>;
+  fetchVersions?: (core: CoreSummary) => Promise<string[]>;
+  fetchBuilds: (core: CoreSummary, mcVersion?: string) => Promise<BuildSummary[]>;
+  resolveDownloadUrl?: (core: CoreSummary, build: BuildSummary, mcVersion?: string) => Promise<string>;
+}
+
+async function mirrorGet<T>(path: string): Promise<T> {
+  const res = await fetch(`/api/client/mirrors/${path}`, {
+    credentials: "same-origin",
+    headers: useAuthStore.getState().authHeaders(),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+const registry = new Map<string, DownloadProviderAdapter>();
+
+export function registerDownloadProvider(adapter: DownloadProviderAdapter): void {
+  registry.set(adapter.id, adapter);
+}
+
+export function getDownloadProviders(): DownloadProviderAdapter[] {
+  return Array.from(registry.values());
+}
+
+export function getDownloadProvider(id: string): DownloadProviderAdapter | undefined {
+  return registry.get(id);
+}
+
+// 1. FastMirror (WPF FastMirror.cs)
+registerDownloadProvider({
+  id: "fastmirror",
+  displayName: "FastMirror",
+  descriptionEn: "FastMirror v3 Minecraft core mirror with SHA-1 checksums.",
+  descriptionZh: "FastMirror v3 无极镜像核心源（含 SHA-1 校验）。",
+  fetchCores: async () => {
+    const json = await mirrorGet<{
+      data?: Array<{
+        name: string;
+        tag?: string;
+        homepage?: string;
+        recommend?: boolean;
+        mc_versions?: string[];
+      }>;
+    }>("fastmirror");
+    return (json.data ?? []).map((item) => ({
+      id: item.name,
+      name: item.name,
+      tag: item.tag,
+      homepage: item.homepage,
+      recommended: item.recommend,
+      versions: item.mc_versions ?? [],
+    }));
+  },
+  fetchBuilds: async (core, mcVersion) => {
+    const ver = mcVersion ?? core.versions?.[0];
+    if (!ver) return [];
+    const json = await mirrorGet<{
+      data?: {
+        builds?: Array<{
+          name: string;
+          mc_version: string;
+          core_version: string;
+          sha1?: string;
+        }>;
+      };
+    }>(`fastmirror/${encodeURIComponent(core.id)}/${encodeURIComponent(ver)}`);
+    return (json.data?.builds ?? []).map((b) => ({
+      id: `${b.name}-${b.core_version}`,
+      label: `${b.name} ${b.core_version}`,
+      mcVersion: b.mc_version,
+      filename: `${b.name}-${b.mc_version}-${b.core_version}.jar`,
+      sha1: b.sha1,
+      downloadUrl: `https://download.fastmirror.net/download/${encodeURIComponent(b.name)}/${encodeURIComponent(b.mc_version)}/${encodeURIComponent(b.core_version)}`,
+    }));
+  },
+});
+
+// 2. MCSLSync (WPF MCSLSync.cs)
+registerDownloadProvider({
+  id: "mcslsync",
+  displayName: "MCSLSync",
+  descriptionEn: "Official MCSLTeam synchronized Minecraft server core mirror.",
+  descriptionZh: "MCSLTeam 官方同步核心镜像源。",
+  fetchCores: async () => {
+    const json = await mirrorGet<{ data?: string[] }>("mcslsync");
+    return (json.data ?? []).map((name) => ({ id: name, name }));
+  },
+  fetchVersions: async (core) => {
+    const json = await mirrorGet<{ data?: { versions?: string[] } }>(
+      `mcslsync/${encodeURIComponent(core.id)}`,
+    );
+    return json.data?.versions ?? [];
+  },
+  fetchBuilds: async (core, mcVersion) => {
+    if (!mcVersion) return [];
+    const json = await mirrorGet<{ data?: { builds?: string[] } }>(
+      `mcslsync/${encodeURIComponent(core.id)}/${encodeURIComponent(mcVersion)}`,
+    );
+    return (json.data?.builds ?? []).map((build) => ({
+      id: build,
+      label: `${core.name} ${mcVersion} (${build})`,
+      mcVersion,
+      filename: `${core.name}-${mcVersion}-${build}.jar`,
+    }));
+  },
+  resolveDownloadUrl: async (core, build, mcVersion) => {
+    if (!mcVersion) throw new Error("Minecraft version required");
+    const json = await mirrorGet<{ data?: { download_url?: string; url?: string } }>(
+      `mcslsync/${encodeURIComponent(core.id)}/${encodeURIComponent(mcVersion)}/${encodeURIComponent(build.id)}`,
+    );
+    const url = json.data?.download_url ?? json.data?.url;
+    if (!url) throw new Error("Download URL unavailable from MCSLSync");
+    return url;
+  },
+});
+
+// 3. MSLAPI (WPF MSLAPI.cs)
+registerDownloadProvider({
+  id: "mslapi",
+  displayName: "MSLAPI",
+  descriptionEn: "MSL v3 API server type and version browser.",
+  descriptionZh: "MSL v3 服务端核心与版本镜像源。",
+  fetchCores: async () => {
+    const json = await mirrorGet<{ data?: { types?: string[] } }>("mslapi");
+    return (json.data?.types ?? []).map((name) => ({ id: name, name }));
+  },
+  fetchVersions: async (core) => {
+    const json = await mirrorGet<{ data?: { versionList?: string[] } }>(
+      `mslapi/${encodeURIComponent(core.id)}`,
+    );
+    return json.data?.versionList ?? [];
+  },
+  fetchBuilds: async (core, mcVersion) => {
+    if (!mcVersion) return [];
+    return [
+      {
+        id: mcVersion,
+        label: `${core.name} ${mcVersion}`,
+        mcVersion,
+        filename: `${core.name}-${mcVersion}.jar`,
+      },
+    ];
+  },
+  resolveDownloadUrl: async (core, _build, mcVersion) => {
+    if (!mcVersion) throw new Error("Minecraft version required");
+    const json = await mirrorGet<{ data?: { url?: string } }>(
+      `mslapi/${encodeURIComponent(core.id)}/${encodeURIComponent(mcVersion)}`,
+    );
+    if (!json.data?.url) throw new Error("Download URL unavailable from MSLAPI");
+    return json.data.url;
+  },
+});
+
+// 4. PolarsMirror (WPF PolarsMirror.cs)
+registerDownloadProvider({
+  id: "polars",
+  displayName: "PolarsMirror",
+  descriptionEn: "Polars Mirror Minecraft core collection.",
+  descriptionZh: "PolarsMirror 镜像核心列表。",
+  fetchCores: async () => {
+    const list = await mirrorGet<
+      Array<{ id: number; name: string; description?: string }>
+    >("polars");
+    return (Array.isArray(list) ? list : []).map((item) => ({
+      id: String(item.id),
+      name: item.name,
+      description: item.description,
+    }));
+  },
+  fetchBuilds: async (core) => {
+    const list = await mirrorGet<
+      Array<{ name: string; downloadUrl: string }>
+    >(`polars/${encodeURIComponent(core.id)}`);
+    return (Array.isArray(list) ? list : []).map((item) => ({
+      id: item.name,
+      label: item.name,
+      filename: item.name,
+      downloadUrl: item.downloadUrl,
+    }));
+  },
+});

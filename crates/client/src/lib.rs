@@ -2,6 +2,7 @@
 //! transparent WebSocket relay (/proxy/{daemon_id}/api/v2 with TOFU pinning), and embedded WebUI.
 
 pub mod auth;
+pub mod mirrors;
 pub mod registry;
 pub mod server;
 pub mod tls;

@@ -110,6 +110,10 @@ interface MfpState {
   discoveredRpcCount: number;
   loadServerNodes: () => Promise<void>;
   addNode: (node: Omit<DaemonNodeEntry, "id">) => Promise<DaemonNodeEntry | null>;
+  updateNode: (
+    id: string,
+    patch: { name: string; endpointUrl: string; token?: string },
+  ) => Promise<DaemonNodeEntry | null>;
   removeNode: (id: string) => Promise<void>;
   setActiveNode: (id: string) => void;
   connectNode: (id: string) => Promise<void>;
@@ -228,6 +232,64 @@ export const useMfpStore = create<MfpState>((set, get) => {
       saveNodes(next);
       set({ nodes: next });
       return entry;
+    },
+
+    updateNode: async (id, patch) => {
+      set({ nodesError: null });
+      if (get().managedByServer) {
+        try {
+          const payload: Record<string, string> = {
+            name: patch.name,
+            endpoint_url: patch.endpointUrl,
+          };
+          if (patch.token !== undefined && patch.token.trim() !== "") {
+            payload.token = patch.token.trim();
+          }
+          const res = await fetch(`/api/client/nodes/${encodeURIComponent(id)}`, {
+            method: "PUT",
+            credentials: "same-origin",
+            headers: {
+              "Content-Type": "application/json",
+              ...useAuthStore.getState().authHeaders(),
+            },
+            body: JSON.stringify(payload),
+          });
+          const data = (await res.json()) as {
+            node?: ServerNodeDto;
+            has_credential?: boolean;
+            error?: string;
+          };
+          if (!res.ok || !data.node) {
+            set({ nodesError: data.error ?? `HTTP ${res.status}` });
+            return null;
+          }
+          const updated = mapServerNode({
+            ...data.node,
+            has_credential: data.has_credential,
+          });
+          set({
+            nodes: get().nodes.map((n) => (n.id === id ? updated : n)),
+          });
+          return updated;
+        } catch (err) {
+          set({ nodesError: err instanceof Error ? err.message : String(err) });
+          return null;
+        }
+      }
+      let updated: DaemonNodeEntry | null = null;
+      const next = get().nodes.map((n) => {
+        if (n.id !== id) return n;
+        updated = {
+          ...n,
+          name: patch.name,
+          endpointUrl: patch.endpointUrl,
+          token: patch.token !== undefined ? patch.token : n.token,
+        };
+        return updated;
+      });
+      saveNodes(next);
+      set({ nodes: next });
+      return updated;
     },
 
     removeNode: async (id) => {
