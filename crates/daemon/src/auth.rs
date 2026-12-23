@@ -55,7 +55,10 @@ impl AuthManager {
             expires_at_ms,
             persistent: false,
         };
-        let mut guard = self.tokens.lock().expect("mutex poisoned");
+        let mut guard = self
+            .tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert(token, record.clone());
         record
     }
@@ -69,7 +72,10 @@ impl AuthManager {
             expires_at_ms: now_ms + ttl_ms.max(1_000),
             persistent: true,
         };
-        let mut guard = self.tokens.lock().expect("mutex poisoned");
+        let mut guard = self
+            .tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert(token, record.clone());
         record
     }
@@ -78,21 +84,27 @@ impl AuthManager {
     pub fn revoke(&self, token: &str) -> bool {
         self.tokens
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(token)
             .is_some()
     }
 
     /// Return all non-expired tokens (pruning expired entries).
     pub fn list_active(&self, now_ms: i64) -> Vec<TokenRecord> {
-        let mut guard = self.tokens.lock().expect("mutex poisoned");
+        let mut guard = self
+            .tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.retain(|_, rec| !rec.is_expired(now_ms));
         guard.values().cloned().collect()
     }
 
     /// Verify a token string, returning its record if valid and unexpired.
     pub fn verify(&self, token: &str, now_ms: i64) -> Option<TokenRecord> {
-        let mut guard = self.tokens.lock().expect("mutex poisoned");
+        let mut guard = self
+            .tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let rec = guard.get(token)?;
         if rec.is_expired(now_ms) {
             guard.remove(token);
@@ -103,7 +115,10 @@ impl AuthManager {
 
     /// Persist all non-expired persistent tokens into `store` under `auth_tokens`.
     pub fn save_to_store(&self, store: &dyn DaemonStore, now_ms: i64) {
-        let mut guard = self.tokens.lock().expect("mutex poisoned");
+        let mut guard = self
+            .tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.retain(|_, rec| !rec.is_expired(now_ms));
         let persistent: Vec<&TokenRecord> = guard.values().filter(|r| r.persistent).collect();
         if let Ok(json) = serde_json::to_string(&persistent) {
@@ -119,7 +134,10 @@ impl AuthManager {
         let Ok(records) = serde_json::from_str::<Vec<TokenRecord>>(&raw) else {
             return;
         };
-        let mut guard = self.tokens.lock().expect("mutex poisoned");
+        let mut guard = self
+            .tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for mut rec in records {
             if !rec.is_expired(now_ms) {
                 rec.persistent = true;

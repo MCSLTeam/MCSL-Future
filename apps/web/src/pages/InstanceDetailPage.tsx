@@ -5,14 +5,11 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import {
-  Archive,
   ArrowLeft,
-  Clock,
   Download,
   FilePlus,
   FolderPlus,
   Play,
-  Plus,
   RefreshCw,
   RotateCcw,
   Save,
@@ -40,33 +37,15 @@ import type { DirEntry, ProcessSnapshot } from "../api/types.ts";
 import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 
-type TabId = "console" | "files" | "backups" | "schedules" | "settings" | "rules" | "report";
-
-interface BackupRecord {
-  id: string;
-  instance_id: string;
-  label: string;
-  size_bytes: number;
-  created_at_ms: number;
-}
-
-interface RestorePlan {
-  id: string;
-  backup_id: string;
-  confirm_token: string;
-  confirmed: boolean;
-  executed: boolean;
-}
-
-interface ScheduleRecord {
-  id: string;
-  instance_id?: string | null;
-  name: string;
-  cron: string;
-  action: string;
-  enabled: boolean;
-  last_triggered_at_ms?: number | null;
-}
+import { BackupsTab } from "./instance-detail/BackupsTab.tsx";
+import { JsonEditorTab, ReportTab } from "./instance-detail/MetadataTabs.tsx";
+import { SchedulesTab } from "./instance-detail/SchedulesTab.tsx";
+import type {
+  BackupRecord,
+  RestorePlan,
+  ScheduleRecord,
+  TabId,
+} from "./instance-detail/types.ts";
 
 export function InstanceDetailPage() {
   const { id = "" } = useParams();
@@ -798,216 +777,67 @@ export function InstanceDetailPage() {
         )}
 
         {tab === "backups" && (
-          <div className="space-y-4">
-            <form onSubmit={(e) => void handleCreateBackup(e)}>
-              <Card className="flex flex-wrap items-end gap-3 p-4">
-                <div className="min-w-48 flex-1 space-y-1">
-                  <Label className="text-xs font-medium">{t("detail.backups.label")}</Label>
-                  <Input
-                    value={backupLabel}
-                    onChange={(e) => setBackupLabel(e.target.value)}
-                    placeholder={t("detail.backups.label_placeholder")}
-                  />
-                </div>
-                <Button type="submit" variant="primary" size="sm">
-                  <Archive className="h-3.5 w-3.5" />
-                  {t("detail.backups.create")}
-                </Button>
-                <Button type="button" size="sm" onClick={() => void handlePruneBackups()}>
-                  {t("detail.backups.prune")}
-                </Button>
-              </Card>
-            </form>
-
-            {backupError && <p className="text-xs text-rose-500">{backupError}</p>}
-            {savedNotice && <p className="text-xs text-[var(--brand-text)]">{savedNotice}</p>}
-
-            <Card className="p-0">
-              {backups.length === 0 ? (
-                <EmptyState message={t("detail.backups.empty")} />
-              ) : (
-                <ul className="divide-y divide-[var(--border)]">
-                  {backups.map((b) => (
-                    <li
-                      key={b.id}
-                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
-                    >
-                      <div className="space-y-0.5">
-                        <div className="font-medium">{b.label}</div>
-                        <div className="font-mono text-xs text-[var(--muted)]">
-                          {b.size_bytes} B · {new Date(b.created_at_ms).toLocaleString()}
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 gap-1.5">
-                        <Button size="sm" onClick={() => void handlePlanRestore(b.id)}>
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          {t("detail.backups.restore")}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          isIconOnly
-                          title={t("action.delete")}
-                          onClick={() => void handleDeleteBackup(b.id)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Card>
-          </div>
+          <BackupsTab
+            t={t}
+            backups={backups}
+            backupLabel={backupLabel}
+            backupError={backupError}
+            savedNotice={savedNotice}
+            onBackupLabelChange={setBackupLabel}
+            onCreateBackup={(e) => void handleCreateBackup(e)}
+            onPruneBackups={() => void handlePruneBackups()}
+            onPlanRestore={(backupId) => void handlePlanRestore(backupId)}
+            onDeleteBackup={(backupId) => void handleDeleteBackup(backupId)}
+          />
         )}
 
         {tab === "schedules" && (
-          <div className="space-y-4">
-            <form onSubmit={(e) => void handleCreateSchedule(e)}>
-              <Card className="grid grid-cols-1 gap-3 p-4 md:grid-cols-4 md:items-end">
-                <div className="space-y-1">
-                  <Label className="text-xs font-medium">{t("detail.schedules.name")}</Label>
-                  <Input value={schedName} onChange={(e) => setSchedName(e.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-xs font-medium">{t("detail.schedules.cron")}</Label>
-                  <Input value={schedCron} onChange={(e) => setSchedCron(e.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-xs font-medium">{t("detail.schedules.action")}</Label>
-                  <Input value={schedAction} onChange={(e) => setSchedAction(e.target.value)} />
-                </div>
-                <Button type="submit" variant="primary" size="sm">
-                  <Plus className="h-3.5 w-3.5" />
-                  {t("detail.schedules.create")}
-                </Button>
-              </Card>
-            </form>
-
-            {schedError && <p className="text-xs text-rose-500">{schedError}</p>}
-
-            <Card className="p-0">
-              {schedules.length === 0 ? (
-                <EmptyState message={t("detail.schedules.empty")} />
-              ) : (
-                <ul className="divide-y divide-[var(--border)]">
-                  {schedules.map((s) => (
-                    <li
-                      key={s.id}
-                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
-                    >
-                      <div className="space-y-0.5">
-                        <div className="flex items-center gap-2 font-medium">
-                          <Clock className="h-3.5 w-3.5 text-[var(--brand-text)]" />
-                          <span>{s.name}</span>
-                          <Badge tone={s.enabled ? "success" : "neutral"}>
-                            {s.enabled ? t("common.enabled") : t("common.disabled")}
-                          </Badge>
-                        </div>
-                        <div className="font-mono text-xs text-[var(--muted)]">
-                          {s.cron} → {s.action}
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 gap-1.5">
-                        <Button size="sm" onClick={() => void handleToggleSchedule(s)}>
-                          {s.enabled ? t("common.disabled") : t("common.enabled")}
-                        </Button>
-                        <Button size="sm" variant="primary" onClick={() => void handleTriggerSchedule(s.id)}>
-                          {t("detail.schedules.trigger")}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          isIconOnly
-                          title={t("action.delete")}
-                          onClick={() => void handleDeleteSchedule(s.id)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Card>
-          </div>
+          <SchedulesTab
+            t={t}
+            schedules={schedules}
+            schedName={schedName}
+            schedCron={schedCron}
+            schedAction={schedAction}
+            schedError={schedError}
+            onNameChange={setSchedName}
+            onCronChange={setSchedCron}
+            onActionChange={setSchedAction}
+            onCreate={(e) => void handleCreateSchedule(e)}
+            onToggle={(s) => void handleToggleSchedule(s)}
+            onTrigger={(schedId) => void handleTriggerSchedule(schedId)}
+            onDelete={(schedId) => void handleDeleteSchedule(schedId)}
+          />
         )}
 
         {tab === "settings" && (
-          <Card className="space-y-3 p-5">
-            <Label className="text-sm font-semibold">{t("detail.settings.json_label")}</Label>
-            <Suspense
-              fallback={
-                <div className="p-8 text-center text-xs text-[var(--muted)]">
-                  {t("detail.files.editor_loading")}
-                </div>
-              }
-            >
-              <CodeEditor
-                language="json"
-                value={settingsJson}
-                onChange={setSettingsJson}
-                height="320px"
-                onSave={() => void handleSaveSettings()}
-              />
-            </Suspense>
-            <div className="flex items-center gap-3">
-              <Button variant="primary" size="sm" onClick={() => void handleSaveSettings()}>
-                <Save className="h-3.5 w-3.5" />
-                {t("action.save")}
-              </Button>
-              {savedNotice && <span className="text-xs text-[var(--brand-text)]">{savedNotice}</span>}
-            </div>
-          </Card>
+          <JsonEditorTab
+            t={t}
+            labelKey="detail.settings.json_label"
+            value={settingsJson}
+            savedNotice={savedNotice}
+            onChange={setSettingsJson}
+            onSave={() => void handleSaveSettings()}
+          />
         )}
 
         {tab === "rules" && (
-          <Card className="space-y-3 p-5">
-            <Label className="text-sm font-semibold">{t("detail.rules.json_label")}</Label>
-            <Suspense
-              fallback={
-                <div className="p-8 text-center text-xs text-[var(--muted)]">
-                  {t("detail.files.editor_loading")}
-                </div>
-              }
-            >
-              <CodeEditor
-                language="json"
-                value={rulesJson}
-                onChange={setRulesJson}
-                height="320px"
-                onSave={() => void handleSaveRules()}
-              />
-            </Suspense>
-            <div className="flex items-center gap-3">
-              <Button variant="primary" size="sm" onClick={() => void handleSaveRules()}>
-                <Save className="h-3.5 w-3.5" />
-                {t("action.save")}
-              </Button>
-              {savedNotice && <span className="text-xs text-[var(--brand-text)]">{savedNotice}</span>}
-            </div>
-          </Card>
+          <JsonEditorTab
+            t={t}
+            labelKey="detail.rules.json_label"
+            value={rulesJson}
+            savedNotice={savedNotice}
+            onChange={setRulesJson}
+            onSave={() => void handleSaveRules()}
+          />
         )}
 
         {tab === "report" && (
-          <Card className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-3">
-            <div>
-              <div className="text-xs text-[var(--muted)]">{t("detail.report.attachable")}</div>
-              <div className="mt-1 font-semibold">
-                {proc?.console_attachable ? t("common.enabled") : t("common.disabled")}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs text-[var(--muted)]">{t("detail.report.log_only")}</div>
-              <div className="mt-1 font-semibold">
-                {isLogOnly ? t("common.enabled") : t("common.disabled")}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs text-[var(--muted)]">{t("detail.report.version")}</div>
-              <div className="mt-1 font-mono font-semibold">{instance?.version ?? "-"}</div>
-            </div>
-          </Card>
+          <ReportTab
+            t={t}
+            consoleAttachable={Boolean(proc?.console_attachable)}
+            isLogOnly={isLogOnly}
+            version={instance?.version ?? "-"}
+          />
         )}
       </motion.div>
 

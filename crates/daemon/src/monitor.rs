@@ -58,7 +58,10 @@ impl SystemMonitor {
 
     /// Collect a fresh real host snapshot and append it to the bounded history buffer.
     pub fn sample(&self, timestamp: i64, uptime_ms: i64, instance_count: usize) -> SystemSnapshot {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.system.refresh_cpu_usage();
         guard.system.refresh_memory();
         guard.disks.refresh(true);
@@ -99,7 +102,10 @@ impl SystemMonitor {
 
     /// Query up to `limit` most recent historical samples (optionally since `since_ms`).
     pub fn query(&self, since_ms: Option<i64>, limit: usize) -> Vec<SystemSnapshot> {
-        let guard = self.inner.lock().expect("mutex poisoned");
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let cap = limit.max(1);
         let mut out: Vec<_> = guard
             .history

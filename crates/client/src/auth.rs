@@ -231,7 +231,11 @@ impl ClientAuth {
     }
 
     pub fn has_users(&self) -> bool {
-        !self.users.read().expect("rwlock poisoned").is_empty()
+        !self
+            .users
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
     }
 
     fn persist(&self, guard: &HashMap<Uuid, UserRecord>) {
@@ -261,7 +265,10 @@ impl ClientAuth {
             created_at_secs: now_secs(),
         };
         {
-            let mut guard = self.users.write().expect("rwlock poisoned");
+            let mut guard = self
+                .users
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !guard.is_empty() {
                 return Err(AuthError::AlreadyInitialized);
             }
@@ -278,7 +285,7 @@ impl ClientAuth {
         let record = self
             .users
             .read()
-            .expect("rwlock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .find(|u| u.username.eq_ignore_ascii_case(normalized))
             .cloned()
@@ -318,7 +325,10 @@ impl ClientAuth {
         .ok()?;
         // Ensure the user still exists so deleting a user immediately revokes their JWT.
         let id = Uuid::parse_str(&data.claims.sub).ok()?;
-        let guard = self.users.read().expect("rwlock poisoned");
+        let guard = self
+            .users
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let user = guard.get(&id)?;
         let mut claims = data.claims;
         claims.role = user.role;
@@ -327,7 +337,10 @@ impl ClientAuth {
     }
 
     pub fn list_users(&self) -> Vec<UserView> {
-        let guard = self.users.read().expect("rwlock poisoned");
+        let guard = self
+            .users
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut items: Vec<_> = guard.values().map(UserView::from).collect();
         items.sort_by_key(|u| (u.created_at_secs, u.username.clone()));
         items
@@ -348,7 +361,10 @@ impl ClientAuth {
             role,
             created_at_secs: now_secs(),
         };
-        let mut guard = self.users.write().expect("rwlock poisoned");
+        let mut guard = self
+            .users
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard
             .values()
             .any(|u| u.username.eq_ignore_ascii_case(&record.username))
@@ -362,7 +378,10 @@ impl ClientAuth {
 
     pub fn update_password(&self, id: Uuid, new_password: &str) -> Result<(), AuthError> {
         let new_hash = hash_password(new_password)?;
-        let mut guard = self.users.write().expect("rwlock poisoned");
+        let mut guard = self
+            .users
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(user) = guard.get_mut(&id) else {
             return Err(AuthError::UserNotFound);
         };
@@ -372,7 +391,10 @@ impl ClientAuth {
     }
 
     pub fn delete_user(&self, id: Uuid) -> Result<UserView, AuthError> {
-        let mut guard = self.users.write().expect("rwlock poisoned");
+        let mut guard = self
+            .users
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(target) = guard.get(&id) else {
             return Err(AuthError::UserNotFound);
         };

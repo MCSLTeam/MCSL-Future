@@ -77,14 +77,20 @@ impl InstanceRepository for FileBackedStore {
     }
 
     fn list(&self) -> Vec<InstanceRecord> {
-        let guard = self.state.read().expect("rwlock poisoned");
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out = guard.instances.clone();
         out.sort_by_key(|r| (r.created_at_ms, r.id));
         out
     }
 
     fn insert(&self, record: InstanceRecord) -> Result<InstanceRecord, RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.instances.iter().any(|r| r.id == record.id) {
             return Err(RepositoryError::AlreadyExists(record.id.to_string()));
         }
@@ -98,7 +104,10 @@ impl InstanceRepository for FileBackedStore {
         expected_version: i64,
         mut record: InstanceRecord,
     ) -> Result<InstanceRecord, RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(slot) = guard.instances.iter_mut().find(|r| r.id == record.id) else {
             return Err(RepositoryError::NotFound(record.id.to_string()));
         };
@@ -115,7 +124,10 @@ impl InstanceRepository for FileBackedStore {
     }
 
     fn remove(&self, id: Uuid) -> Result<InstanceRecord, RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(pos) = guard.instances.iter().position(|r| r.id == id) else {
             return Err(RepositoryError::NotFound(id.to_string()));
         };
@@ -137,14 +149,20 @@ impl OperationRepository for FileBackedStore {
     }
 
     fn list(&self) -> Vec<OperationRecord> {
-        let guard = self.state.read().expect("rwlock poisoned");
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out = guard.operations.clone();
         out.sort_by_key(|r| (r.created_at_ms, r.id));
         out
     }
 
     fn upsert(&self, record: OperationRecord) -> Result<OperationRecord, RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(slot) = guard.operations.iter_mut().find(|r| r.id == record.id) {
             *slot = record.clone();
         } else {
@@ -163,7 +181,10 @@ impl LeaseLockRepository for FileBackedStore {
         ttl_ms: i64,
         now_ms: i64,
     ) -> Result<LeaseLock, RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = guard.locks.iter().find(|l| l.resource_key == resource_key)
             && !existing.is_expired(now_ms)
             && existing.owner_principal != owner
@@ -196,7 +217,10 @@ impl LeaseLockRepository for FileBackedStore {
         ttl_ms: i64,
         now_ms: i64,
     ) -> Result<LeaseLock, RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(existing) = guard
             .locks
             .iter_mut()
@@ -220,7 +244,10 @@ impl LeaseLockRepository for FileBackedStore {
         fencing_token: i64,
         now_ms: i64,
     ) -> Result<(), RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(pos) = guard
             .locks
             .iter()

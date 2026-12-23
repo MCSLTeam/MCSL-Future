@@ -94,7 +94,10 @@ impl NodeRegistry {
     }
 
     pub fn upsert(&self, node: DaemonNode) -> DaemonNode {
-        let mut guard = self.nodes.write().expect("rwlock poisoned");
+        let mut guard = self
+            .nodes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert(node.id, node.clone());
         self.persist_snapshot(&guard);
         node
@@ -103,20 +106,26 @@ impl NodeRegistry {
     pub fn get(&self, id: Uuid) -> Option<DaemonNode> {
         self.nodes
             .read()
-            .expect("rwlock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&id)
             .cloned()
     }
 
     pub fn list(&self) -> Vec<DaemonNode> {
-        let guard = self.nodes.read().expect("rwlock poisoned");
+        let guard = self
+            .nodes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut items: Vec<_> = guard.values().cloned().collect();
         items.sort_by_key(|n| (n.name.clone(), n.id));
         items
     }
 
     pub fn remove(&self, id: Uuid) -> Option<DaemonNode> {
-        let mut guard = self.nodes.write().expect("rwlock poisoned");
+        let mut guard = self
+            .nodes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let removed = guard.remove(&id);
         if removed.is_some() {
             self.persist_snapshot(&guard);
@@ -128,7 +137,10 @@ impl NodeRegistry {
     ///
     /// Pins the fingerprint on first contact if none is stored yet.
     pub fn verify_or_pin_tofu(&self, id: Uuid, fingerprint: &str) -> TofuDecision {
-        let mut guard = self.nodes.write().expect("rwlock poisoned");
+        let mut guard = self
+            .nodes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(node) = guard.get_mut(&id) else {
             return TofuDecision::NodeNotFound;
         };

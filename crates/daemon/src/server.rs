@@ -4,11 +4,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use mcsl_core::scoped_fs::ScopedFs;
 use mcsl_protocol::PROTOCOL_VERSION;
 use mcsl_protocol::frame::{BinaryFrameKind, DEFAULT_MAX_CHUNK_SIZE, decode_frame};
 use serde_json::json;
@@ -17,13 +18,84 @@ use tracing::{debug, warn};
 use crate::dispatcher::{ConnectionContext, DaemonState, dispatch_text_with_context, now_ms};
 use crate::scheduler::{Lane, LaneCapacities, OutboundFrame, channel};
 
-/// Build the Axum [`Router`] exposing `/`, `/info`, and `/api/v2`.
+/// Build the Axum [`Router`] exposing `/`, `/info`, `/extensions/{plugin_id}/{*path}`, and `/api/v2`.
 pub fn build_router(state: Arc<DaemonState>) -> Router {
     Router::new()
         .route("/", get(root_info))
         .route("/info", get(root_info))
+        .route(
+            "/extensions/{plugin_id}/{*path}",
+            get(serve_extension_asset),
+        )
         .route("/api/v2", get(ws_upgrade))
         .with_state(state)
+}
+
+fn extension_content_type(path: &str) -> &'static str {
+    if path.ends_with(".html") || path.ends_with(".htm") {
+        "text/html; charset=utf-8"
+    } else if path.ends_with(".js") || path.ends_with(".mjs") {
+        "text/javascript; charset=utf-8"
+    } else if path.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if path.ends_with(".json") {
+        "application/json"
+    } else if path.ends_with(".svg") {
+        "image/svg+xml"
+    } else if path.ends_with(".png") {
+        "image/png"
+    } else if path.ends_with(".woff2") {
+        "font/woff2"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+async fn serve_extension_asset(
+    Path((plugin_id, rel_path)): Path<(String, String)>,
+    State(state): State<Arc<DaemonState>>,
+) -> Response {
+    if plugin_id.is_empty()
+        || !plugin_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        || plugin_id.contains("..")
+    {
+        return (StatusCode::BAD_REQUEST, "invalid plugin_id").into_response();
+    }
+    let Some(root) = &state.data_root else {
+        return (StatusCode::NOT_FOUND, "extensions directory unavailable").into_response();
+    };
+    let ext_root = root.join("extensions").join(&plugin_id);
+    let Ok(scoped) = ScopedFs::new(&ext_root) else {
+        return (StatusCode::NOT_FOUND, "extension not found").into_response();
+    };
+    let clean_rel = rel_path.trim_start_matches('/');
+    let target = if clean_rel.is_empty() {
+        "index.html"
+    } else {
+        clean_rel
+    };
+    match scoped.resolve(target) {
+        Ok(abs) if abs.is_file() => match std::fs::read(&abs) {
+            Ok(bytes) => (
+                [
+                    (header::CONTENT_TYPE, extension_content_type(target)),
+                    (
+                        header::CONTENT_SECURITY_POLICY,
+                        "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data:",
+                    ),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                bytes,
+            )
+                .into_response(),
+            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed to read asset").into_response(),
+        },
+        Ok(_) => (StatusCode::NOT_FOUND, "asset not found").into_response(),
+        Err(_) => (StatusCode::FORBIDDEN, "forbidden path").into_response(),
+    }
 }
 
 async fn root_info(State(state): State<Arc<DaemonState>>) -> impl IntoResponse {

@@ -59,7 +59,13 @@ async fn client_transparently_relays_rpc_and_binary_frames_to_daemon() {
         .unwrap()
         .as_nanos();
     let data_dir = std::env::temp_dir().join(format!("mcsl_e2e_{nanos}"));
-    fs::create_dir_all(&data_dir).unwrap();
+    let sample_ext_dir = data_dir.join("extensions").join("mcsl.demo");
+    fs::create_dir_all(&sample_ext_dir).unwrap();
+    fs::write(
+        sample_ext_dir.join("index.html"),
+        "<!doctype html><html><body>mcsl-ext-ok</body></html>",
+    )
+    .unwrap();
 
     let daemon_state = Arc::new(
         DaemonState::new()
@@ -386,6 +392,46 @@ async fn client_transparently_relays_rpc_and_binary_frames_to_daemon() {
         fs::read_to_string(inst_dir.join("server.properties")).unwrap(),
         "motd=original\n"
     );
+
+    // 9b. Sandboxed frontend extension hosting through /ext/{daemon_id}/{plugin_id}/{*path}.
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(client_addr).await.unwrap();
+        s.write_all(
+            format!("GET /ext/{daemon_id}/mcsl.demo/index.html HTTP/1.1\r\nHost: {client_addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(
+            resp.to_ascii_lowercase()
+                .contains("content-security-policy: sandbox allow-scripts"),
+            "{resp}"
+        );
+        assert!(resp.contains("mcsl-ext-ok"), "{resp}");
+
+        // Path traversal must be rejected.
+        let mut bad = tokio::net::TcpStream::connect(client_addr).await.unwrap();
+        bad.write_all(
+            format!("GET /ext/{daemon_id}/mcsl.demo/../../secret HTTP/1.1\r\nHost: {client_addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut bad_resp = String::new();
+        bad.read_to_string(&mut bad_resp).await.unwrap();
+        let bad_status: u16 = bad_resp
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(matches!(bad_status, 400 | 403 | 404), "{bad_resp}");
+    }
 
     // 10. Graceful shutdown RPC triggers daemon shutdown watch.
     let sd = rpc_call(

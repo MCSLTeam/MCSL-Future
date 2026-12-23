@@ -55,7 +55,10 @@ impl EventHub {
         meta: WireField<Value>,
         data: WireField<Value>,
     ) -> EventNotification<Value, Value> {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let seq = guard.next_sequence;
         guard.next_sequence += 1;
         let cursor = format!("seq:{seq}");
@@ -80,7 +83,10 @@ impl EventHub {
         after_sequence: i64,
         limit: usize,
     ) -> EventReplayResponse {
-        let guard = self.inner.lock().expect("mutex poisoned");
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let latest_sequence = guard.next_sequence - 1;
         let latest_cursor = (latest_sequence > 0).then(|| format!("seq:{latest_sequence}"));
 

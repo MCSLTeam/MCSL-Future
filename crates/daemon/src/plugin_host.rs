@@ -61,7 +61,10 @@ impl PluginHost {
             pid: Some(pid),
             exit_code: None,
         };
-        let mut guard = self.plugins.lock().expect("mutex poisoned");
+        let mut guard = self
+            .plugins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(mut existing) = guard.remove(&id)
             && let Some(mut c) = existing.child.take()
         {
@@ -81,7 +84,10 @@ impl PluginHost {
 
     /// Stop a running plugin child process cleanly.
     pub fn stop_plugin(&self, id: &str) -> Result<PluginStatus, String> {
-        let mut guard = self.plugins.lock().expect("mutex poisoned");
+        let mut guard = self
+            .plugins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = guard
             .get_mut(id)
             .ok_or_else(|| format!("plugin not found: {id}"))?;
@@ -101,7 +107,10 @@ impl PluginHost {
 
     /// Refresh health of all hosted plugins via non-blocking `try_wait`.
     pub fn list(&self) -> Vec<PluginStatus> {
-        let mut guard = self.plugins.lock().expect("mutex poisoned");
+        let mut guard = self
+            .plugins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out = Vec::with_capacity(guard.len());
         for entry in guard.values_mut() {
             let mut running = false;
@@ -136,7 +145,10 @@ impl PluginHost {
 
     /// Terminate all hosted plugin processes on daemon shutdown.
     pub fn shutdown_all(&self) {
-        let mut guard = self.plugins.lock().expect("mutex poisoned");
+        let mut guard = self
+            .plugins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for entry in guard.values_mut() {
             if let Some(mut c) = entry.child.take() {
                 let _ = c.kill();

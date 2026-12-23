@@ -122,7 +122,10 @@ impl CredentialVault {
             nonce_b64: B64.encode(nonce_bytes),
             ciphertext_b64: B64.encode(ct),
         };
-        let mut guard = self.secrets.write().expect("rwlock poisoned");
+        let mut guard = self
+            .secrets
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert(daemon_id, sealed);
         self.persist(&guard);
         Ok(())
@@ -133,7 +136,7 @@ impl CredentialVault {
         let sealed = self
             .secrets
             .read()
-            .expect("rwlock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&daemon_id)
             .cloned()?;
         let nonce_bytes = B64.decode(sealed.nonce_b64).ok()?;
@@ -150,13 +153,16 @@ impl CredentialVault {
     pub fn has(&self, daemon_id: Uuid) -> bool {
         self.secrets
             .read()
-            .expect("rwlock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(&daemon_id)
     }
 
     /// Delete any stored credential for `daemon_id`.
     pub fn remove(&self, daemon_id: Uuid) -> bool {
-        let mut guard = self.secrets.write().expect("rwlock poisoned");
+        let mut guard = self
+            .secrets
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let removed = guard.remove(&daemon_id).is_some();
         if removed {
             self.persist(&guard);

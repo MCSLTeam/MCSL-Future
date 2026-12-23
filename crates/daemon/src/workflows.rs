@@ -136,14 +136,20 @@ impl WorkflowStore {
         if let Some(raw) = store.get_kv("workflows")
             && let Ok(snapshot) = serde_json::from_str::<WorkflowSnapshot>(&raw)
         {
-            *self.inner.lock().expect("mutex poisoned") = snapshot;
+            *self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = snapshot;
         }
     }
 
     /// Persist all workflow records to `store` KV (`"workflows"`).
     pub fn save_to_store(&self, store: &dyn DaemonStore) {
         let json = {
-            let guard = self.inner.lock().expect("mutex poisoned");
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             serde_json::to_string(&*guard).unwrap_or_else(|_| "{}".into())
         };
         let _ = store.set_kv("workflows", &json);
@@ -154,7 +160,7 @@ impl WorkflowStore {
         let mut items: Vec<_> = self
             .inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .downloads
             .values()
             .cloned()
@@ -179,7 +185,7 @@ impl WorkflowStore {
         };
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .downloads
             .insert(task.id, task.clone());
         task
@@ -205,7 +211,7 @@ impl WorkflowStore {
         let token = CancellationToken::new();
         self.cancel_tokens
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(task.id, token.clone());
         let me = Arc::clone(self);
 
@@ -214,7 +220,7 @@ impl WorkflowStore {
             let result = run_streaming_download(&me, task.id, &task.url, &target, &token).await;
             me.cancel_tokens
                 .lock()
-                .expect("mutex poisoned")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&task.id);
             match result {
                 Ok(()) => me.update_download_status(task.id, "completed", None, store.as_ref()),
@@ -240,7 +246,7 @@ impl WorkflowStore {
         if let Some(task) = self
             .inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .downloads
             .get_mut(&id)
         {
@@ -259,7 +265,7 @@ impl WorkflowStore {
         if let Some(task) = self
             .inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .downloads
             .get_mut(&id)
         {
@@ -275,12 +281,15 @@ impl WorkflowStore {
         if let Some(token) = self
             .cancel_tokens
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&id)
         {
             token.cancel();
         }
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let task = guard.downloads.get_mut(&id)?;
         task.status = "cancelled".into();
         task.updated_at_ms = now_ms();
@@ -288,7 +297,10 @@ impl WorkflowStore {
     }
 
     pub fn retry_download(&self, id: Uuid) -> Option<DownloadTask> {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let task = guard.downloads.get_mut(&id)?;
         task.status = "queued".into();
         task.bytes_downloaded = 0;
@@ -324,7 +336,7 @@ impl WorkflowStore {
         };
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .provisioning
             .insert(plan.id, plan.clone());
         plan
@@ -333,7 +345,7 @@ impl WorkflowStore {
     pub fn get_provisioning(&self, id: Uuid) -> Option<ProvisioningPlan> {
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .provisioning
             .get(&id)
             .cloned()
@@ -348,7 +360,7 @@ impl WorkflowStore {
         let mut plan = self
             .inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .provisioning
             .get(&id)
             .cloned()?;
@@ -376,7 +388,7 @@ impl WorkflowStore {
 
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .provisioning
             .insert(plan.id, plan.clone());
         self.save_to_store(store.as_ref());
@@ -388,7 +400,7 @@ impl WorkflowStore {
         let mut items: Vec<_> = self
             .inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .backups
             .values()
             .filter(|b| instance_id.is_none_or(|id| b.instance_id == id))
@@ -438,7 +450,7 @@ impl WorkflowStore {
         };
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .backups
             .insert(rec.id, rec.clone());
         Ok(rec)
@@ -448,7 +460,7 @@ impl WorkflowStore {
         let removed = self
             .inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .backups
             .remove(&id)?;
         if let Some(path) = &removed.archive_path {
@@ -458,7 +470,10 @@ impl WorkflowStore {
     }
 
     pub fn prune_backups(&self, instance_id: Option<Uuid>, keep_latest: usize) -> usize {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut candidates: Vec<_> = guard
             .backups
             .values()
@@ -483,7 +498,10 @@ impl WorkflowStore {
     }
 
     pub fn plan_restore(&self, backup_id: Uuid) -> Option<RestorePlan> {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let backup = guard.backups.get(&backup_id)?;
         let plan = RestorePlan {
             id: Uuid::new_v4(),
@@ -499,7 +517,10 @@ impl WorkflowStore {
     }
 
     pub fn confirm_restore(&self, plan_id: Uuid, token: &str) -> Result<RestorePlan, &'static str> {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let plan = guard
             .restore_plans
             .get_mut(&plan_id)
@@ -517,7 +538,10 @@ impl WorkflowStore {
         data_root: Option<&Path>,
     ) -> Result<RestorePlan, String> {
         let (backup_id, instance_id, archive_path) = {
-            let guard = self.inner.lock().expect("mutex poisoned");
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let plan = guard
                 .restore_plans
                 .get(&plan_id)
@@ -538,7 +562,10 @@ impl WorkflowStore {
             let _ = backup_id;
         }
 
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let plan = guard
             .restore_plans
             .get_mut(&plan_id)
@@ -552,7 +579,7 @@ impl WorkflowStore {
         let mut items: Vec<_> = self
             .inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .schedules
             .values()
             .filter(|s| instance_id.is_none_or(|id| s.instance_id == Some(id)))
@@ -565,7 +592,7 @@ impl WorkflowStore {
     pub fn get_schedule(&self, id: Uuid) -> Option<ScheduleRecord> {
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .schedules
             .get(&id)
             .cloned()
@@ -592,7 +619,7 @@ impl WorkflowStore {
         };
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .schedules
             .insert(rec.id, rec.clone());
         Ok(rec)
@@ -608,7 +635,10 @@ impl WorkflowStore {
         if let Some(ref c) = cron {
             CronExpr::parse(c)?;
         }
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(rec) = guard.schedules.get_mut(&id) else {
             return Ok(None);
         };
@@ -626,7 +656,10 @@ impl WorkflowStore {
     }
 
     pub fn enable_schedule(&self, id: Uuid, enabled: bool) -> Option<ScheduleRecord> {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let rec = guard.schedules.get_mut(&id)?;
         rec.enabled = enabled;
         rec.updated_at_ms = now_ms();
@@ -636,13 +669,16 @@ impl WorkflowStore {
     pub fn delete_schedule(&self, id: Uuid) -> Option<ScheduleRecord> {
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .schedules
             .remove(&id)
     }
 
     pub fn trigger_schedule(&self, id: Uuid) -> Option<ScheduleRecord> {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let rec = guard.schedules.get_mut(&id)?;
         rec.last_triggered_at_ms = Some(now_ms());
         rec.updated_at_ms = now_ms();
@@ -652,7 +688,10 @@ impl WorkflowStore {
     /// Return schedules that match the current UTC minute and have not yet run in this minute.
     pub fn take_due_schedules(&self, now_ms_val: i64) -> Vec<ScheduleRecord> {
         let current_minute = now_ms_val.div_euclid(60_000);
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut due = Vec::new();
         for rec in guard.schedules.values_mut() {
             if !rec.enabled {
@@ -677,7 +716,7 @@ impl WorkflowStore {
     pub fn get_automation(&self, id: Uuid) -> Option<AutomationRule> {
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .automations
             .get(&id)
             .cloned()
@@ -687,7 +726,7 @@ impl WorkflowStore {
         let mut items: Vec<_> = self
             .inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .automations
             .values()
             .cloned()
@@ -726,14 +765,17 @@ impl WorkflowStore {
         };
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .automations
             .insert(rule.id, rule.clone());
         rule
     }
 
     pub fn enable_automation(&self, id: Uuid, enabled: bool) -> Option<AutomationRule> {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let rule = guard.automations.get_mut(&id)?;
         rule.enabled = enabled;
         rule.updated_at_ms = now_ms();
@@ -751,14 +793,17 @@ impl WorkflowStore {
         };
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .intents
             .insert(intent.id, intent.clone());
         intent
     }
 
     pub fn confirm_intent(&self, id: Uuid, token: &str) -> Result<AutomationIntent, &'static str> {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let intent = guard.intents.get_mut(&id).ok_or("intent not found")?;
         if intent.confirm_token != token {
             return Err("invalid confirm_token");
@@ -768,7 +813,10 @@ impl WorkflowStore {
     }
 
     pub fn execute_intent(&self, id: Uuid) -> Result<AutomationIntent, &'static str> {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let intent = guard.intents.get_mut(&id).ok_or("intent not found")?;
         if !intent.confirmed {
             return Err("intent must be confirmed before execution");

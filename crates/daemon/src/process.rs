@@ -95,18 +95,21 @@ impl ProcessManager {
         initial_logs: Vec<String>,
     ) {
         let logs = Arc::new(Mutex::new(VecDeque::from(initial_logs)));
-        self.processes.lock().expect("mutex poisoned").insert(
-            instance_id,
-            ManagedProcess {
-                pid: Some(pid),
-                observed_state: ObservedProcessState::OrphanedLogOnly,
-                child: None,
-                master: None,
-                writer: None,
-                logs,
-                exit_code: None,
-            },
-        );
+        self.processes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                instance_id,
+                ManagedProcess {
+                    pid: Some(pid),
+                    observed_state: ObservedProcessState::OrphanedLogOnly,
+                    child: None,
+                    master: None,
+                    writer: None,
+                    logs,
+                    exit_code: None,
+                },
+            );
     }
 
     /// Spawn a child process inside a native PTY and attach a log reader thread publishing `mcsl.event.instance.log`.
@@ -118,7 +121,10 @@ impl ProcessManager {
         cwd: Option<&str>,
         now_ms_fn: fn() -> i64,
     ) -> Result<ProcessSnapshot, ProcessError> {
-        let mut guard = self.processes.lock().expect("mutex poisoned");
+        let mut guard = self
+            .processes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = guard.get(&instance_id)
             && matches!(
                 existing.observed_state,
@@ -197,7 +203,10 @@ impl ProcessManager {
 
     /// Poll exit status and return the latest [`ProcessSnapshot`].
     pub fn status(&self, instance_id: Uuid) -> ProcessSnapshot {
-        let mut guard = self.processes.lock().expect("mutex poisoned");
+        let mut guard = self
+            .processes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = guard.get_mut(&instance_id) else {
             return ProcessSnapshot {
                 instance_id,
@@ -228,7 +237,10 @@ impl ProcessManager {
 
     /// Force-terminate a managed process (equivalent to `halt`).
     pub fn halt(&self, instance_id: Uuid) -> Result<ProcessSnapshot, ProcessError> {
-        let mut guard = self.processes.lock().expect("mutex poisoned");
+        let mut guard = self
+            .processes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = guard.get_mut(&instance_id) else {
             return Err(ProcessError::NotRunning);
         };
@@ -247,7 +259,7 @@ impl ProcessManager {
 
         self.sessions
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|_, s| s.instance_id != instance_id);
         Ok(snap)
     }
@@ -261,7 +273,10 @@ impl ProcessManager {
     /// Gracefully terminate all running supervised processes during daemon shutdown.
     pub fn shutdown_all(&self) {
         let ids: Vec<Uuid> = {
-            let guard = self.processes.lock().expect("mutex poisoned");
+            let guard = self
+                .processes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard
                 .iter()
                 .filter(|(_, p)| p.child.is_some())
@@ -275,7 +290,10 @@ impl ProcessManager {
 
     /// Send a command line to the process PTY; rejects `OrphanedLogOnly` with `ConsoleNotAttachable`.
     pub fn send_command(&self, instance_id: Uuid, command: &str) -> Result<(), ProcessError> {
-        let mut guard = self.processes.lock().expect("mutex poisoned");
+        let mut guard = self
+            .processes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = guard.get_mut(&instance_id) else {
             return Err(ProcessError::NotRunning);
         };
@@ -294,11 +312,17 @@ impl ProcessManager {
 
     /// Read buffered log lines for an instance (up to `limit` trailing lines).
     pub fn get_logs(&self, instance_id: Uuid, limit: usize) -> Vec<String> {
-        let guard = self.processes.lock().expect("mutex poisoned");
+        let guard = self
+            .processes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = guard.get(&instance_id) else {
             return Vec::new();
         };
-        let logs = entry.logs.lock().expect("mutex poisoned");
+        let logs = entry
+            .logs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let len = logs.len();
         let skip = len.saturating_sub(limit.max(1));
         logs.iter().skip(skip).cloned().collect()
@@ -320,7 +344,7 @@ impl ProcessManager {
         if let Some(entry) = self
             .processes
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&instance_id)
             && let Some(master) = &entry.master
         {
@@ -339,7 +363,7 @@ impl ProcessManager {
         };
         self.sessions
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(session.session_id, session.clone());
         Ok(session)
     }
@@ -354,7 +378,10 @@ impl ProcessManager {
         let cols = cols.max(1);
         let rows = rows.max(1);
         let instance_id = {
-            let mut guard = self.sessions.lock().expect("mutex poisoned");
+            let mut guard = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let session = guard
                 .get_mut(&session_id)
                 .ok_or(ProcessError::SessionNotFound)?;
@@ -365,7 +392,7 @@ impl ProcessManager {
         if let Some(entry) = self
             .processes
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&instance_id)
             && let Some(master) = &entry.master
         {
@@ -380,7 +407,7 @@ impl ProcessManager {
         }
         self.sessions
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&session_id)
             .cloned()
             .ok_or(ProcessError::SessionNotFound)
@@ -390,14 +417,16 @@ impl ProcessManager {
     pub fn close_console(&self, session_id: Uuid) -> bool {
         self.sessions
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&session_id)
             .is_some()
     }
 }
 
 fn push_log(buf: &Arc<Mutex<VecDeque<String>>>, line: &str) {
-    let mut guard = buf.lock().expect("mutex poisoned");
+    let mut guard = buf
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.len() == MAX_LOG_LINES_PER_INSTANCE {
         guard.pop_front();
     }

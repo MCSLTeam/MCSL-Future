@@ -92,6 +92,10 @@ pub fn build_router(state: Arc<ClientState>) -> Router {
             axum::routing::put(update_node).delete(delete_node),
         )
         .route("/proxy/{daemon_id}/api/v2", get(ws_proxy))
+        .route(
+            "/ext/{daemon_id}/{plugin_id}/{*path}",
+            get(proxy_extension_asset),
+        )
         .fallback(serve_static)
         .with_state(state)
 }
@@ -565,6 +569,172 @@ pub fn build_upstream_ws_url(
     }
     let sep = if endpoint_url.contains('?') { '&' } else { '?' };
     format!("{endpoint_url}{sep}{}", params.join("&"))
+}
+
+/// Authenticated HTTP proxy serving sandboxed daemon frontend extension assets at
+/// `/ext/{daemon_id}/{plugin_id}/{*path}` (enforcing TOFU pinning for `wss://` upstreams).
+async fn proxy_extension_asset(
+    Path((daemon_id, plugin_id, rel_path)): Path<(Uuid, String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    State(state): State<Arc<ClientState>>,
+) -> Response {
+    if let Err(resp) = require_user(&state, &headers, Some(&query)) {
+        return resp;
+    }
+    if plugin_id.is_empty()
+        || !plugin_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        || plugin_id.contains("..")
+        || rel_path.contains("..")
+        || rel_path.contains('\0')
+    {
+        return (StatusCode::BAD_REQUEST, "invalid extension path").into_response();
+    }
+    let Some(node) = state.registry.get(daemon_id) else {
+        return (StatusCode::NOT_FOUND, "node_not_found").into_response();
+    };
+    let (use_tls, rest) = if let Some(s) = node.endpoint_url.strip_prefix("wss://") {
+        (true, s)
+    } else if let Some(s) = node.endpoint_url.strip_prefix("ws://") {
+        (false, s)
+    } else {
+        return (StatusCode::BAD_GATEWAY, "unsupported upstream scheme").into_response();
+    };
+    let host_port = rest
+        .split('/')
+        .next()
+        .unwrap_or(rest)
+        .split('?')
+        .next()
+        .unwrap_or(rest);
+    let host_only = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or(host_port)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    let req_path = format!(
+        "/extensions/{plugin_id}/{}",
+        rel_path.trim_start_matches('/')
+    );
+    let raw_req =
+        format!("GET {req_path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n");
+
+    let raw_resp = match fetch_upstream_http(
+        Arc::clone(&state.registry),
+        daemon_id,
+        host_port,
+        host_only,
+        use_tls,
+        raw_req.as_bytes(),
+    )
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            warn!(daemon_id = %daemon_id, error = %err, "failed to proxy extension asset");
+            return (StatusCode::BAD_GATEWAY, err).into_response();
+        }
+    };
+
+    let Some(split_pos) = raw_resp.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return (StatusCode::BAD_GATEWAY, "invalid upstream HTTP response").into_response();
+    };
+    let head_str = String::from_utf8_lossy(&raw_resp[..split_pos]);
+    let body = raw_resp[split_pos + 4..].to_vec();
+    let status_code = head_str
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .and_then(|c| StatusCode::from_u16(c).ok())
+        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let content_type = head_str
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("content-type")
+                .then(|| v.trim().to_owned())
+        })
+        .unwrap_or_else(|| content_type_for(&rel_path).to_owned());
+
+    (
+        status_code,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data:".to_owned(),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn fetch_upstream_http(
+    registry: Arc<NodeRegistry>,
+    daemon_id: Uuid,
+    host_port: &str,
+    host_only: &str,
+    use_tls: bool,
+    request_bytes: &[u8],
+) -> Result<Vec<u8>, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let tcp = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::net::TcpStream::connect(host_port),
+    )
+    .await
+    .map_err(|_| "upstream connect timed out".to_owned())?
+    .map_err(|e| format!("upstream connect error: {e}"))?;
+
+    const MAX_EXT_ASSET_BYTES: u64 = 16 * 1024 * 1024;
+    let mut out = Vec::new();
+    if use_tls {
+        let verifier = Arc::new(crate::tofu::TofuServerCertVerifier::new(
+            registry, daemon_id,
+        ));
+        let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+        let server_name = rustls::pki_types::ServerName::try_from(host_only.to_owned())
+            .map_err(|e| format!("invalid upstream server name: {e}"))?;
+        let mut tls = connector
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| format!("upstream TLS handshake failed: {e}"))?;
+        tls.write_all(request_bytes)
+            .await
+            .map_err(|e| e.to_string())?;
+        tls.take(MAX_EXT_ASSET_BYTES)
+            .read_to_end(&mut out)
+            .await
+            .map_err(|e| e.to_string())?;
+    } else {
+        let mut stream = tcp;
+        stream
+            .write_all(request_bytes)
+            .await
+            .map_err(|e| e.to_string())?;
+        stream
+            .take(MAX_EXT_ASSET_BYTES)
+            .read_to_end(&mut out)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(out)
 }
 
 async fn ws_proxy(

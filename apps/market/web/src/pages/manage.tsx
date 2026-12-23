@@ -23,6 +23,8 @@ export function ManagePage() {
   const [loaded, setLoaded] = useState(false);
   const navigate = useNavigate();
 
+  const [confirmArchive, setConfirmArchive] = useState(false);
+
   useEffect(() => {
     api
       .me()
@@ -52,8 +54,7 @@ export function ManagePage() {
     }
   }
 
-  async function run(action: () => Promise<unknown>, confirmText?: string) {
-    if (confirmText && !window.confirm(confirmText)) return;
+  async function run(action: () => Promise<unknown>) {
     setError(null);
     try {
       await action();
@@ -92,14 +93,26 @@ export function ManagePage() {
               >
                 {plugin.status === "published" ? "Unpublish" : "Publish"}
               </Button>
-              <Button
-                variant="danger"
-                onClick={() =>
-                  run(() => api.archivePlugin(plugin.id), `Archive '${plugin.id}'? It will no longer be listed.`)
-                }
-              >
-                <Archive className="h-4 w-4" /> Archive
-              </Button>
+              {confirmArchive ? (
+                <>
+                  <Button
+                    variant="danger"
+                    onClick={() => {
+                      setConfirmArchive(false);
+                      void run(() => api.archivePlugin(plugin.id));
+                    }}
+                  >
+                    <Archive className="h-4 w-4" /> Confirm Archive
+                  </Button>
+                  <Button variant="ghost" onClick={() => setConfirmArchive(false)}>
+                    Cancel
+                  </Button>
+                </>
+              ) : (
+                <Button variant="danger" onClick={() => setConfirmArchive(true)}>
+                  <Archive className="h-4 w-4" /> Archive
+                </Button>
+              )}
             </div>
           </div>
 
@@ -247,9 +260,9 @@ function NewVersionForm({ plugin, onSaved }: { plugin: RegistryPluginDetail; onS
 function VersionsTable({ plugin, onChanged }: { plugin: RegistryPluginDetail; onChanged: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmVersion, setConfirmVersion] = useState<string | null>(null);
 
-  async function run(action: () => Promise<unknown>, confirmText?: string) {
-    if (confirmText && !window.confirm(confirmText)) return;
+  async function run(action: () => Promise<unknown>) {
     setBusy(true);
     setError(null);
     try {
@@ -305,18 +318,31 @@ function VersionsTable({ plugin, onChanged }: { plugin: RegistryPluginDetail; on
                     >
                       {version.status === "published" ? "Unpublish" : "Publish"}
                     </Button>
-                    <Button
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() =>
-                        run(
-                          () => api.deleteVersion(plugin.id, version.version),
-                          `Delete version ${version.version}? The blob is removed from the registry.`,
-                        )
-                      }
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-red-400" />
-                    </Button>
+                    {confirmVersion === version.version ? (
+                      <>
+                        <Button
+                          variant="danger"
+                          disabled={busy}
+                          onClick={() => {
+                            setConfirmVersion(null);
+                            void run(() => api.deleteVersion(plugin.id, version.version));
+                          }}
+                        >
+                          Confirm
+                        </Button>
+                        <Button variant="ghost" disabled={busy} onClick={() => setConfirmVersion(null)}>
+                          Cancel
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => setConfirmVersion(version.version)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-red-400" />
+                      </Button>
+                    )}
                   </div>
                 </td>
               </tr>

@@ -79,6 +79,7 @@ function PublisherCard({ user, onLinked }: { user: MarketUser; onLinked: () => P
   const [slug, setSlug] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [message, setMessage] = useState<{ tone: "success" | "warning"; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -121,7 +122,7 @@ function PublisherCard({ user, onLinked }: { user: MarketUser; onLinked: () => P
   }
 
   async function unlink() {
-    if (!window.confirm("Unlink the registry publisher from this account? The registry key will be revoked.")) return;
+    setConfirmUnlink(false);
     setBusy(true);
     setError(null);
     try {
@@ -155,9 +156,20 @@ function PublisherCard({ user, onLinked }: { user: MarketUser; onLinked: () => P
             <Button variant="secondary" onClick={rotate} disabled={busy}>
               <RefreshCw className="h-4 w-4" /> Rotate API key
             </Button>
-            <Button variant="danger" onClick={unlink} disabled={busy}>
-              <Unlink className="h-4 w-4" /> Unlink publisher
-            </Button>
+            {confirmUnlink ? (
+              <>
+                <Button variant="danger" onClick={() => void unlink()} disabled={busy}>
+                  <Unlink className="h-4 w-4" /> Confirm {t("dashboard.publisher.unlink")}
+                </Button>
+                <Button variant="ghost" onClick={() => setConfirmUnlink(false)} disabled={busy}>
+                  ×
+                </Button>
+              </>
+            ) : (
+              <Button variant="danger" onClick={() => setConfirmUnlink(true)} disabled={busy}>
+                <Unlink className="h-4 w-4" /> {t("dashboard.publisher.unlink")}
+              </Button>
+            )}
           </div>
         </div>
       ) : (

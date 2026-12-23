@@ -68,7 +68,10 @@ impl FileSessionManager {
             .write(true)
             .open(&staging_path)?;
 
-        let mut guard = self.sessions.lock().expect("mutex poisoned");
+        let mut guard = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert(
             session_id,
             UploadSession {
@@ -90,7 +93,10 @@ impl FileSessionManager {
         payload: &[u8],
     ) -> FileUploadAckNotification {
         let length = payload.len() as u32;
-        let mut guard = self.sessions.lock().expect("mutex poisoned");
+        let mut guard = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(session) = guard.get_mut(&session_id) else {
             return rejected_ack(
                 session_id,
@@ -148,7 +154,10 @@ impl FileSessionManager {
 
     /// Atomically commit a staged upload session to its final target path.
     pub fn close_upload(&self, session_id: Uuid) -> Result<i64, &'static str> {
-        let mut guard = self.sessions.lock().expect("mutex poisoned");
+        let mut guard = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let session = guard
             .remove(&session_id)
             .ok_or("upload session not found")?;
@@ -165,7 +174,10 @@ impl FileSessionManager {
 
     /// Cancel an active upload session and remove its staged temp file.
     pub fn cancel_upload(&self, session_id: Uuid) -> bool {
-        let mut guard = self.sessions.lock().expect("mutex poisoned");
+        let mut guard = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(session) = guard.remove(&session_id) else {
             return false;
         };
@@ -187,7 +199,10 @@ impl FileSessionManager {
             .clamp(1, DEFAULT_MAX_CHUNK_SIZE);
         let session_id = Uuid::new_v4();
 
-        let mut guard = self.downloads.lock().expect("mutex poisoned");
+        let mut guard = self
+            .downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert(
             session_id,
             DownloadSession {
@@ -206,7 +221,10 @@ impl FileSessionManager {
         offset: u64,
         requested_length: usize,
     ) -> Result<(usize, bool, Vec<u8>), &'static str> {
-        let mut guard = self.downloads.lock().expect("mutex poisoned");
+        let mut guard = self
+            .downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let session = guard
             .get_mut(&session_id)
             .ok_or("download session not found")?;
@@ -245,7 +263,7 @@ impl FileSessionManager {
     pub fn close_download(&self, session_id: Uuid) -> bool {
         self.downloads
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&session_id)
             .is_some()
     }

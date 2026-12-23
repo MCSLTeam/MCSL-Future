@@ -39,7 +39,10 @@ impl RuntimeManager {
     }
 
     pub fn list(&self, kind: Option<RuntimeKind>) -> Vec<RuntimeRecord> {
-        let guard = self.inner.lock().expect("mutex poisoned");
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out: Vec<_> = guard
             .runtimes
             .values()
@@ -53,7 +56,7 @@ impl RuntimeManager {
     pub fn get(&self, id: Uuid) -> Option<RuntimeRecord> {
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .runtimes
             .get(&id)
             .cloned()
@@ -65,7 +68,10 @@ impl RuntimeManager {
         version: String,
         executable_path: String,
     ) -> RuntimeRecord {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let id = Uuid::new_v4();
         let is_default = !guard.defaults.contains_key(&kind);
         let record = RuntimeRecord {
@@ -83,7 +89,10 @@ impl RuntimeManager {
     }
 
     pub fn remove(&self, id: Uuid) -> Option<RuntimeRecord> {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let removed = guard.runtimes.remove(&id)?;
         if guard.defaults.get(&removed.kind) == Some(&id) {
             guard.defaults.remove(&removed.kind);
@@ -93,7 +102,10 @@ impl RuntimeManager {
     }
 
     pub fn get_default(&self, kind: RuntimeKind) -> Option<RuntimeRecord> {
-        let guard = self.inner.lock().expect("mutex poisoned");
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let id = guard.defaults.get(&kind)?;
         guard.runtimes.get(id).cloned()
     }
@@ -103,7 +115,10 @@ impl RuntimeManager {
         kind: RuntimeKind,
         runtime_id: Uuid,
     ) -> Result<RuntimeRecord, &'static str> {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let target_kind = guard
             .runtimes
             .get(&runtime_id)
@@ -122,7 +137,7 @@ impl RuntimeManager {
     pub fn get_binding(&self, instance_id: Uuid) -> Option<Uuid> {
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .bindings
             .get(&instance_id)
             .copied()
@@ -133,7 +148,10 @@ impl RuntimeManager {
         instance_id: Uuid,
         runtime_id: Option<Uuid>,
     ) -> Result<(), &'static str> {
-        let mut guard = self.inner.lock().expect("mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match runtime_id {
             Some(rid) => {
                 if !guard.runtimes.contains_key(&rid) {
@@ -224,7 +242,10 @@ impl WebhookManager {
     }
 
     pub fn list(&self) -> Vec<WebhookRecord> {
-        let guard = self.items.lock().expect("mutex poisoned");
+        let guard = self
+            .items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out: Vec<_> = guard.values().cloned().collect();
         out.sort_by_key(|w| w.id);
         out
@@ -233,13 +254,16 @@ impl WebhookManager {
     pub fn upsert(&self, record: WebhookRecord) -> WebhookRecord {
         self.items
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(record.id, record.clone());
         record
     }
 
     pub fn delete(&self, id: Uuid) -> Option<WebhookRecord> {
-        self.items.lock().expect("mutex poisoned").remove(&id)
+        self.items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id)
     }
 
     pub fn export_json(&self) -> String {
@@ -248,7 +272,10 @@ impl WebhookManager {
 
     pub fn load_json(&self, raw: &str) {
         if let Ok(items) = serde_json::from_str::<Vec<WebhookRecord>>(raw) {
-            let mut guard = self.items.lock().expect("mutex poisoned");
+            let mut guard = self
+                .items
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.clear();
             for item in items {
                 guard.insert(item.id, item);
@@ -261,7 +288,7 @@ impl WebhookManager {
         let targets: Vec<String> = self
             .items
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .filter(|w| {
                 w.enabled && (w.events.is_empty() || w.events.iter().any(|e| e == event_name))
@@ -341,7 +368,10 @@ impl AuditLog {
         target: Option<String>,
         details: Value,
     ) {
-        let mut guard = self.entries.lock().expect("mutex poisoned");
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.len() == self.capacity {
             guard.pop_front();
         }
@@ -356,7 +386,10 @@ impl AuditLog {
     }
 
     pub fn query(&self, action_filter: Option<&str>, limit: usize) -> Vec<AuditEntry> {
-        let guard = self.entries.lock().expect("mutex poisoned");
+        let guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
             .iter()
             .rev()
@@ -382,7 +415,7 @@ impl InstanceMetaStore {
     pub fn get_settings(&self, instance_id: Uuid) -> Value {
         self.settings
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&instance_id)
             .cloned()
             .unwrap_or_else(|| json!({}))
@@ -391,7 +424,7 @@ impl InstanceMetaStore {
     pub fn set_settings(&self, instance_id: Uuid, value: Value) -> Value {
         self.settings
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(instance_id, value.clone());
         value
     }
@@ -399,7 +432,7 @@ impl InstanceMetaStore {
     pub fn get_event_rules(&self, instance_id: Uuid) -> Value {
         self.event_rules
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&instance_id)
             .cloned()
             .unwrap_or_else(|| json!([]))
@@ -408,7 +441,7 @@ impl InstanceMetaStore {
     pub fn set_event_rules(&self, instance_id: Uuid, value: Value) -> Value {
         self.event_rules
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(instance_id, value.clone());
         value
     }
@@ -464,7 +497,10 @@ impl ExtensionRegistry {
     }
 
     pub fn list_providers(&self, kind: Option<ProviderKind>) -> Vec<DeclarativeProvider> {
-        let guard = self.inner.lock().expect("mutex poisoned");
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out: Vec<_> = guard
             .providers
             .values()
@@ -478,7 +514,7 @@ impl ExtensionRegistry {
     pub fn get_provider(&self, id: &str) -> Option<DeclarativeProvider> {
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .providers
             .get(id)
             .cloned()
@@ -487,7 +523,7 @@ impl ExtensionRegistry {
     pub fn get_frontend_extension(&self, plugin_id: &str) -> Option<FrontendExtension> {
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extensions
             .get(plugin_id)
             .cloned()
@@ -496,14 +532,17 @@ impl ExtensionRegistry {
     pub fn register_frontend_extension(&self, ext: FrontendExtension) -> FrontendExtension {
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extensions
             .insert(ext.plugin_id.clone(), ext.clone());
         ext
     }
 
     pub fn list_registry(&self) -> Vec<RegistryEntry> {
-        let guard = self.inner.lock().expect("mutex poisoned");
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out: Vec<_> = guard.entries.values().cloned().collect();
         out.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
         out
@@ -512,7 +551,7 @@ impl ExtensionRegistry {
     pub fn upsert_registry_entry(&self, entry: RegistryEntry) -> RegistryEntry {
         self.inner
             .lock()
-            .expect("mutex poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entries
             .insert(entry.manifest.id.clone(), entry.clone());
         entry

@@ -44,6 +44,10 @@ struct Cli {
     #[arg(long, default_value = "./data")]
     data_dir: PathBuf,
 
+    /// Optional SQLite or PostgreSQL database URL (overrides SQLite in --data-dir; PostgreSQL requires --features postgres)
+    #[arg(long)]
+    database_url: Option<String>,
+
     /// Disable authentication on /api/v2 and /api/client/* (local debugging only)
     #[arg(long)]
     no_auth: bool,
@@ -206,12 +210,30 @@ async fn main() -> anyhow::Result<()> {
 
     let daemon_state: Option<Arc<DaemonState>> = if run_daemon {
         let mut daemon_builder = DaemonState::new().with_data_root(&abs_data_dir)?;
-        let db_path = abs_data_dir.join("mcsl.db");
-        let db_url = format!("sqlite://{}?mode=rwc", db_path.display());
-        let sqlite = Arc::new(SqliteStore::open(&db_url)?);
-        let node_id = load_or_create_node_id(sqlite.as_ref());
+        let requested_db_url = cli.database_url.clone().or_else(|| {
+            std::env::var("DATABASE_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+        let db_url = match requested_db_url {
+            Some(url) if url.starts_with("postgres://") || url.starts_with("postgresql://") => {
+                if !cfg!(feature = "postgres") {
+                    anyhow::bail!(
+                        "PostgreSQL database URL provided, but this binary was built without `--features postgres`"
+                    );
+                }
+                url
+            }
+            Some(url) => url,
+            None => {
+                let db_path = abs_data_dir.join("mcsl.db");
+                format!("sqlite://{}?mode=rwc", db_path.display())
+            }
+        };
+        let sql_store = Arc::new(SqliteStore::open(&db_url)?);
+        let node_id = load_or_create_node_id(sql_store.as_ref());
         daemon_builder.node_id = node_id;
-        daemon_builder = daemon_builder.with_store(sqlite).load_persisted_state();
+        daemon_builder = daemon_builder.with_store(sql_store).load_persisted_state();
         if cli.no_auth {
             daemon_builder = daemon_builder.with_require_auth(false);
             tracing::warn!("--no-auth enabled; /api/v2 accepts unauthenticated connections");

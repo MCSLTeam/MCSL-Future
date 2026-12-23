@@ -116,14 +116,20 @@ impl InstanceRepository for InMemoryStore {
     }
 
     fn list(&self) -> Vec<InstanceRecord> {
-        let guard = self.state.read().expect("rwlock poisoned");
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut items: Vec<_> = guard.instances.values().cloned().collect();
         items.sort_by_key(|r| (r.created_at_ms, r.id));
         items
     }
 
     fn insert(&self, record: InstanceRecord) -> Result<InstanceRecord, RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.instances.contains_key(&record.id) {
             return Err(RepositoryError::AlreadyExists(record.id.to_string()));
         }
@@ -136,7 +142,10 @@ impl InstanceRepository for InMemoryStore {
         expected_version: i64,
         mut record: InstanceRecord,
     ) -> Result<InstanceRecord, RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(existing) = guard.instances.get(&record.id) else {
             return Err(RepositoryError::NotFound(record.id.to_string()));
         };
@@ -152,7 +161,10 @@ impl InstanceRepository for InMemoryStore {
     }
 
     fn remove(&self, id: Uuid) -> Result<InstanceRecord, RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
             .instances
             .remove(&id)
@@ -166,14 +178,20 @@ impl OperationRepository for InMemoryStore {
     }
 
     fn list(&self) -> Vec<OperationRecord> {
-        let guard = self.state.read().expect("rwlock poisoned");
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut items: Vec<_> = guard.operations.values().cloned().collect();
         items.sort_by_key(|r| (r.created_at_ms, r.id));
         items
     }
 
     fn upsert(&self, record: OperationRecord) -> Result<OperationRecord, RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.operations.insert(record.id, record.clone());
         Ok(record)
     }
@@ -187,7 +205,10 @@ impl LeaseLockRepository for InMemoryStore {
         ttl_ms: i64,
         now_ms: i64,
     ) -> Result<LeaseLock, RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = guard.locks.get(resource_key)
             && !existing.is_expired(now_ms)
             && existing.owner_principal != owner
@@ -219,7 +240,10 @@ impl LeaseLockRepository for InMemoryStore {
         ttl_ms: i64,
         now_ms: i64,
     ) -> Result<LeaseLock, RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(existing) = guard.locks.get_mut(resource_key) else {
             return Err(RepositoryError::NotFound(resource_key.to_owned()));
         };
@@ -237,7 +261,10 @@ impl LeaseLockRepository for InMemoryStore {
         fencing_token: i64,
         now_ms: i64,
     ) -> Result<(), RepositoryError> {
-        let mut guard = self.state.write().expect("rwlock poisoned");
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(existing) = guard.locks.get(resource_key) else {
             return Err(RepositoryError::NotFound(resource_key.to_owned()));
         };

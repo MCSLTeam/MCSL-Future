@@ -27,6 +27,7 @@ const STORAGE_KEY = "mcsl-plugin-designer.project.v1";
 export function App() {
   const [project, setProject] = useState<DesignerProject>(() => loadPersisted());
   const [tab, setTab] = useState<Tab>("manifest");
+  const [confirmReset, setConfirmReset] = useState(false);
   const lang = useLang();
   const t = useT();
 
@@ -79,14 +80,32 @@ export function App() {
               </SelectGroup>
             </SelectContent>
           </Select>
-          <Button
-            variant="outline"
-            size="sm"
-            className="border-zinc-800 bg-zinc-950/70 text-zinc-200 hover:bg-zinc-900"
-            onClick={() => { if (window.confirm(t("action.resetConfirm"))) setProject(defaultProject()); }}
-          >
-            <RotateCcw data-icon="inline-start" /> {t("action.reset")}
-          </Button>
+          {confirmReset ? (
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={() => {
+                  setProject(defaultProject());
+                  setConfirmReset(false);
+                }}
+              >
+                {t("action.reset")}?
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setConfirmReset(false)}>
+                ×
+              </Button>
+            </div>
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-zinc-800 bg-zinc-950/70 text-zinc-200 hover:bg-zinc-900"
+              onClick={() => setConfirmReset(true)}
+            >
+              <RotateCcw data-icon="inline-start" /> {t("action.reset")}
+            </Button>
+          )}
         </div>
       </header>
 
