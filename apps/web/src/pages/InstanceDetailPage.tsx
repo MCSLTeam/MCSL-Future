@@ -38,6 +38,7 @@ import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 
 import { BackupsTab } from "./instance-detail/BackupsTab.tsx";
+import { EventRulesTab, type EventRuleItem } from "./instance-detail/EventRulesTab.tsx";
 import { JsonEditorTab, ReportTab } from "./instance-detail/MetadataTabs.tsx";
 import { SchedulesTab } from "./instance-detail/SchedulesTab.tsx";
 import type {
@@ -85,9 +86,9 @@ export function InstanceDetailPage() {
   const [schedAction, setSchedAction] = useState("backup");
   const [schedError, setSchedError] = useState<string | null>(null);
 
-  // Settings / rules JSON state
+  // Settings / visual event rules state
   const [settingsJson, setSettingsJson] = useState("{}");
-  const [rulesJson, setRulesJson] = useState("[]");
+  const [eventRules, setEventRules] = useState<EventRuleItem[]>([]);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const termContainerRef = useRef<HTMLDivElement | null>(null);
@@ -147,7 +148,21 @@ export function InstanceDetailPage() {
     const r = await client.request<{ rules: unknown }>("mcsl.instance.event-rules.get", {
       instance_id: id,
     });
-    setRulesJson(JSON.stringify(r.rules ?? [], null, 2));
+    const rawRules = Array.isArray(r.rules) ? r.rules : [];
+    setEventRules(
+      rawRules.map((item, idx) => {
+        const rec = (item && typeof item === "object" ? item : {}) as Partial<EventRuleItem>;
+        return {
+          id: typeof rec.id === "string" && rec.id ? rec.id : `rule-${idx}-${Date.now()}`,
+          name: typeof rec.name === "string" && rec.name ? rec.name : `Rule ${idx + 1}`,
+          enabled: typeof rec.enabled === "boolean" ? rec.enabled : true,
+          trigger: typeof rec.trigger === "string" && rec.trigger ? rec.trigger : "console_output",
+          keyword: typeof rec.keyword === "string" ? rec.keyword : undefined,
+          action: typeof rec.action === "string" && rec.action ? rec.action : "notify",
+          payload: typeof rec.payload === "string" ? rec.payload : undefined,
+        };
+      }),
+    );
   }
 
   useEffect(() => {
@@ -498,12 +513,13 @@ export function InstanceDetailPage() {
     setTimeout(() => setSavedNotice(null), 1800);
   }
 
-  async function handleSaveRules() {
+  async function handleSaveRules(nextRules: EventRuleItem[]) {
     if (!client || !id) return;
     await client.request("mcsl.instance.event-rules.update", {
       instance_id: id,
-      rules: JSON.parse(rulesJson),
+      rules: nextRules,
     });
+    setEventRules(nextRules);
     setSavedNotice(t("action.saved"));
     setTimeout(() => setSavedNotice(null), 1800);
   }
@@ -821,13 +837,12 @@ export function InstanceDetailPage() {
         )}
 
         {tab === "rules" && (
-          <JsonEditorTab
+          <EventRulesTab
             t={t}
-            labelKey="detail.rules.json_label"
-            value={rulesJson}
+            rules={eventRules}
             savedNotice={savedNotice}
-            onChange={setRulesJson}
-            onSave={() => void handleSaveRules()}
+            onChange={setEventRules}
+            onSave={(next) => void handleSaveRules(next)}
           />
         )}
 

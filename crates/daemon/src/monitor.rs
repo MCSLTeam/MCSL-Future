@@ -1,10 +1,85 @@
 //! Real host system monitoring powered by `sysinfo` with bounded ring-buffer history.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use sysinfo::{Disks, System};
+
+#[derive(Debug, Clone)]
+struct DiskSample {
+    device: String,
+    mount_point: String,
+    fs_type: String,
+    total_bytes: u64,
+    available_bytes: u64,
+}
+
+fn is_pseudo_fs(fs_type: &str) -> bool {
+    matches!(
+        fs_type.to_ascii_lowercase().as_str(),
+        "tmpfs"
+            | "devtmpfs"
+            | "overlay"
+            | "squashfs"
+            | "proc"
+            | "sysfs"
+            | "cgroup"
+            | "cgroup2"
+            | "fusectl"
+            | "debugfs"
+            | "securityfs"
+            | "pstore"
+            | "ramfs"
+            | "autofs"
+            | "devpts"
+    )
+}
+
+fn is_boot_mount(mount_point: &str) -> bool {
+    mount_point == "/boot" || mount_point == "/boot/efi" || mount_point.starts_with("/boot/")
+}
+
+/// Aggregate real physical disk capacity while deduplicating bind-mounted block devices
+/// (e.g. `/dev/sda1` mounted at both `/` and `/var/tmp`) and ignoring pseudo/boot mounts.
+fn aggregate_disk_space(disks: &[DiskSample]) -> (u64, u64) {
+    let mut unique: HashMap<&str, &DiskSample> = HashMap::new();
+    for d in disks {
+        if d.total_bytes == 0 || is_pseudo_fs(&d.fs_type) || is_boot_mount(&d.mount_point) {
+            continue;
+        }
+        let key = if d.device.is_empty() {
+            d.mount_point.as_str()
+        } else {
+            d.device.as_str()
+        };
+        match unique.get(key) {
+            None => {
+                unique.insert(key, d);
+            }
+            Some(existing) if d.mount_point == "/" && existing.mount_point != "/" => {
+                unique.insert(key, d);
+            }
+            Some(_) => {}
+        }
+    }
+
+    if !unique.is_empty() {
+        return unique.values().fold((0u64, 0u64), |acc, d| {
+            (
+                acc.0.saturating_add(d.total_bytes),
+                acc.1.saturating_add(d.available_bytes),
+            )
+        });
+    }
+
+    // Container fallback: if every mount was filtered out (e.g. root is overlayfs),
+    // report the root filesystem so the UI never displays 0 / 0.
+    if let Some(root) = disks.iter().find(|d| d.mount_point == "/") {
+        return (root.total_bytes, root.available_bytes);
+    }
+    (0, 0)
+}
 
 pub const DEFAULT_MONITOR_HISTORY_CAPACITY: usize = 120;
 
@@ -69,13 +144,19 @@ impl SystemMonitor {
         let cpu_usage_pct = guard.system.global_cpu_usage();
         let memory_used_bytes = guard.system.used_memory();
         let memory_total_bytes = guard.system.total_memory();
-        let (disk_total_bytes, disk_available_bytes) =
-            guard.disks.list().iter().fold((0u64, 0u64), |acc, d| {
-                (
-                    acc.0.saturating_add(d.total_space()),
-                    acc.1.saturating_add(d.available_space()),
-                )
-            });
+        let disk_samples: Vec<DiskSample> = guard
+            .disks
+            .list()
+            .iter()
+            .map(|d| DiskSample {
+                device: d.name().to_string_lossy().into_owned(),
+                mount_point: d.mount_point().to_string_lossy().into_owned(),
+                fs_type: d.file_system().to_string_lossy().into_owned(),
+                total_bytes: d.total_space(),
+                available_bytes: d.available_space(),
+            })
+            .collect();
+        let (disk_total_bytes, disk_available_bytes) = aggregate_disk_space(&disk_samples);
         let disk_used_bytes = disk_total_bytes.saturating_sub(disk_available_bytes);
         let process_count = guard.system.processes().len();
 
@@ -135,5 +216,50 @@ mod tests {
         assert_eq!(hist.len(), 2);
         assert_eq!(hist[0].timestamp, 2_000);
         assert_eq!(hist[1].timestamp, 3_000);
+    }
+
+    #[test]
+    fn deduplicates_bind_mounted_devices_and_excludes_virtual_fs() {
+        let samples = vec![
+            DiskSample {
+                device: "/dev/sda1".into(),
+                mount_point: "/var/tmp".into(),
+                fs_type: "ext4".into(),
+                total_bytes: 100,
+                available_bytes: 20,
+            },
+            DiskSample {
+                device: "/dev/sda1".into(),
+                mount_point: "/".into(),
+                fs_type: "ext4".into(),
+                total_bytes: 100,
+                available_bytes: 20,
+            },
+            DiskSample {
+                device: "/dev/sda15".into(),
+                mount_point: "/boot/efi".into(),
+                fs_type: "vfat".into(),
+                total_bytes: 10,
+                available_bytes: 9,
+            },
+            DiskSample {
+                device: "tmpfs".into(),
+                mount_point: "/dev/shm".into(),
+                fs_type: "tmpfs".into(),
+                total_bytes: 50,
+                available_bytes: 50,
+            },
+        ];
+        assert_eq!(aggregate_disk_space(&samples), (100, 20));
+
+        // Container overlay fallback
+        let overlay_only = vec![DiskSample {
+            device: "overlay".into(),
+            mount_point: "/".into(),
+            fs_type: "overlay".into(),
+            total_bytes: 80,
+            available_bytes: 30,
+        }];
+        assert_eq!(aggregate_disk_space(&overlay_only), (80, 30));
     }
 }

@@ -385,14 +385,14 @@ export function DaemonsPage() {
                       )}
                       <span className="truncate text-base font-semibold">{node.name}</span>
                     </div>
-                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-                      {node.managed && <Badge tone="neutral">{t("daemons.managed")}</Badge>}
-                      {node.hasCredential && <Badge tone="success">{t("daemons.vault")}</Badge>}
-                      {isConnected && <Badge tone="success">{t("status.connected")}</Badge>}
-                      {nodeState === "reconnecting" && (
+                    <div className="flex shrink-0 items-center justify-end">
+                      {isConnected ? (
+                        <Badge tone="success">{t("status.connected")}</Badge>
+                      ) : nodeState === "reconnecting" ? (
                         <Badge tone="warning">{t("status.reconnecting")}</Badge>
+                      ) : (
+                        <Badge tone="neutral">{t("status.disconnected")}</Badge>
                       )}
-                      {isActive && <Badge tone="primary">{t("daemons.active")}</Badge>}
                     </div>
                   </div>
 
