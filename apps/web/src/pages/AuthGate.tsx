@@ -8,8 +8,7 @@ import { useUiStore } from "../stores/uiStore.ts";
 
 export function AuthGate() {
   const { initialized, error, setupAdmin, login } = useAuthStore();
-  const { locale } = useUiStore();
-  const isZh = locale === "zh-CN";
+  const { t } = useUiStore();
 
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
@@ -36,29 +35,17 @@ export function AuthGate() {
           <img src="/logo.svg" alt="MCSL Future" className="h-10 w-10 shrink-0" />
           <div>
             <h1 className="text-lg font-bold tracking-tight">
-              {initialized
-                ? isZh
-                  ? "登录 MCSL Future"
-                  : "Sign in to MCSL Future"
-                : isZh
-                  ? "初始化管理员账号"
-                  : "Create Admin Account"}
+              {t(initialized ? "auth.login_title" : "auth.setup_title")}
             </h1>
             <p className="text-xs text-[var(--muted)]">
-              {initialized
-                ? isZh
-                  ? "请输入控制台凭据以继续。"
-                  : "Enter your console credentials to continue."
-                : isZh
-                  ? "首次启动请设置管理员用户名与密码（至少 8 位）。"
-                  : "Set an administrator username and password (min 8 chars)."}
+              {t(initialized ? "auth.login_subtitle" : "auth.setup_subtitle")}
             </p>
           </div>
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
           <div className="space-y-1.5">
-            <Label className="text-xs font-medium">{isZh ? "用户名" : "Username"}</Label>
+            <Label className="text-xs font-medium">{t("auth.username")}</Label>
             <Input
               autoComplete="username"
               value={username}
@@ -67,7 +54,7 @@ export function AuthGate() {
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs font-medium">{isZh ? "密码" : "Password"}</Label>
+            <Label className="text-xs font-medium">{t("auth.password")}</Label>
             <Input
               type="password"
               autoComplete={initialized ? "current-password" : "new-password"}
@@ -79,7 +66,7 @@ export function AuthGate() {
           {error && <p className="text-xs text-rose-500">{error}</p>}
           <Button type="submit" variant="primary" className="w-full" disabled={submitting}>
             {initialized ? <Lock className="h-4 w-4" /> : <ShieldCheck className="h-4 w-4" />}
-            {initialized ? (isZh ? "登录" : "Sign in") : isZh ? "创建并进入" : "Create & Continue"}
+            {t(initialized ? "auth.sign_in" : "auth.create_continue")}
           </Button>
         </form>
       </Card>

@@ -111,12 +111,35 @@ fn load_or_create_node_id(store: &dyn DaemonStore) -> Uuid {
     id
 }
 
+async fn os_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {
+                        tracing::info!("ctrl-c shutdown signal received");
+                    }
+                    _ = sigterm.recv() => {
+                        tracing::info!("SIGTERM shutdown signal received");
+                    }
+                }
+                return;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to install SIGTERM handler; falling back to ctrl-c");
+            }
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+    tracing::info!("ctrl-c shutdown signal received");
+}
+
 async fn shutdown_signal(daemon_state: Option<Arc<DaemonState>>) {
     match daemon_state {
         Some(ds) => {
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => {
-                    tracing::info!("ctrl-c shutdown signal received");
+                _ = os_shutdown_signal() => {
                     ds.shutdown_tx.send_replace(true);
                 }
                 _ = ds.wait_for_shutdown() => {
@@ -125,9 +148,21 @@ async fn shutdown_signal(daemon_state: Option<Arc<DaemonState>>) {
             }
         }
         None => {
-            let _ = tokio::signal::ctrl_c().await;
-            tracing::info!("ctrl-c shutdown signal received");
+            os_shutdown_signal().await;
         }
+    }
+}
+
+fn local_connect_addr(bind: SocketAddr) -> SocketAddr {
+    if bind.ip().is_unspecified() {
+        let ip = if bind.is_ipv4() {
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        } else {
+            std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+        };
+        SocketAddr::new(ip, bind.port())
+    } else {
+        bind
     }
 }
 
@@ -200,11 +235,16 @@ async fn main() -> anyhow::Result<()> {
 
         if let Some(ds) = &daemon_state {
             let scheme = if daemon_tls.is_some() { "wss" } else { "ws" };
-            state.registry.upsert(DaemonNode::new(
-                ds.node_id,
-                "local",
-                format!("{scheme}://{}/api/v2", cli.daemon_addr),
-            ));
+            let local_endpoint =
+                format!("{scheme}://{}/api/v2", local_connect_addr(cli.daemon_addr));
+            let mut local_node = DaemonNode::new(ds.node_id, "local", &local_endpoint);
+            // Preserve local node TOFU fingerprint across restarts when endpoint is unchanged.
+            if let Some(existing) = state.registry.get(ds.node_id)
+                && existing.endpoint_url == local_endpoint
+            {
+                local_node.tofu_fingerprint = existing.tofu_fingerprint;
+            }
+            state.registry.upsert(local_node);
             if !cli.no_auth
                 && let Some(root_tok) = ds.store.get_kv("root_token")
             {

@@ -137,6 +137,9 @@ impl CredentialVault {
             .get(&daemon_id)
             .cloned()?;
         let nonce_bytes = B64.decode(sealed.nonce_b64).ok()?;
+        if nonce_bytes.len() != 12 {
+            return None;
+        }
         let ct = B64.decode(sealed.ciphertext_b64).ok()?;
         let nonce = Nonce::from_slice(&nonce_bytes);
         let pt = self.cipher.decrypt(nonce, ct.as_ref()).ok()?;
@@ -186,6 +189,26 @@ mod tests {
         assert_eq!(reopened.get(id).as_deref(), Some(secret));
         assert!(reopened.remove(id));
         assert!(!reopened.has(id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupted_nonce_returns_none_without_panicking() {
+        let dir = std::env::temp_dir().join(format!("mcsl_vault_bad_{}", Uuid::new_v4()));
+        let id = Uuid::new_v4();
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault = CredentialVault::open(&dir).unwrap();
+        vault.set(id, "secret").unwrap();
+        drop(vault);
+
+        let path = dir.join("credentials.json");
+        let mut parsed: HashMap<Uuid, SealedSecret> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        parsed.get_mut(&id).unwrap().nonce_b64 = B64.encode([1u8, 2, 3]);
+        std::fs::write(&path, serde_json::to_vec(&parsed).unwrap()).unwrap();
+
+        let reopened = CredentialVault::open(&dir).unwrap();
+        assert_eq!(reopened.get(id), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

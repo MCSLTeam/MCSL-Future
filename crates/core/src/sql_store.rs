@@ -595,8 +595,21 @@ fn model_to_lock(m: lease_lock_entity::Model) -> Option<LeaseLock> {
 
 /// Synchronous [`DaemonStore`] backed durably by a dedicated single-thread SQLite [`SeaOrmStore`] runtime.
 pub struct SqliteStore {
-    rt: tokio::runtime::Runtime,
+    rt: Option<tokio::runtime::Runtime>,
     inner: SeaOrmStore,
+}
+
+impl Drop for SqliteStore {
+    fn drop(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                // Dropping a Tokio runtime directly inside an async context panics.
+                let _ = std::thread::spawn(move || drop(rt)).join();
+            } else {
+                drop(rt);
+            }
+        }
+    }
 }
 
 impl SqliteStore {
@@ -622,7 +635,10 @@ impl SqliteStore {
         } else {
             rt.block_on(SeaOrmStore::connect(database_url))?
         };
-        Ok(Self { rt, inner })
+        Ok(Self {
+            rt: Some(rt),
+            inner,
+        })
     }
 
     /// Run a future on the dedicated SQLite thread.
@@ -647,7 +663,10 @@ impl SqliteStore {
             });
             rx.recv().expect("sqlite worker panicked")
         } else {
-            self.rt.block_on(op(store))
+            self.rt
+                .as_ref()
+                .expect("sqlite runtime available")
+                .block_on(op(store))
         }
     }
 }

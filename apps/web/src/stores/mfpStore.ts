@@ -115,6 +115,7 @@ interface MfpState {
   connectNode: (id: string) => Promise<void>;
   disconnectNode: (id: string) => void;
   disconnect: () => void;
+  resetOnLogout: () => void;
   refreshInstances: (nodeId?: string) => Promise<void>;
   syncEventsOrSnapshot: (nodeId?: string) => Promise<void>;
 }
@@ -334,6 +335,25 @@ export const useMfpStore = create<MfpState>((set, get) => {
       if (id) {
         get().disconnectNode(id);
       }
+    },
+
+    resetOnLogout: () => {
+      for (const conn of Object.values(get().connections)) {
+        conn.client?.close();
+      }
+      const nextNodes = get().managedByServer ? [] : get().nodes;
+      set({
+        nodes: nextNodes,
+        connections: {},
+        activeNodeId: null,
+        connState: "disconnected",
+        connError: null,
+        nodesError: null,
+        client: null,
+        instances: [],
+        lastCatalogSeq: 0,
+        discoveredRpcCount: 0,
+      });
     },
 
     refreshInstances: async (nodeId) => {

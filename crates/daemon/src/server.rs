@@ -128,7 +128,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<DaemonState>, ctx: Conn
                                 .get("params")
                                 .and_then(|p| p.get("event"))
                                 .and_then(|e| e.as_str())
-                            && outcome.response.contains("\"result\"")
+                            && serde_json::from_str::<serde_json::Value>(&outcome.response)
+                                .ok()
+                                .is_some_and(|resp| resp.get("result").is_some())
                         {
                             if method == "mcsl.event.subscribe" {
                                 socket_subs.insert(ev_name.to_owned());
@@ -158,6 +160,15 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<DaemonState>, ctx: Conn
                                     "received valid MFP v2 binary frame"
                                 );
                                 if frame.header.kind == BinaryFrameKind::UploadChunk {
+                                    if !ctx.allows("mcsl.file.upload.chunk")
+                                        && !ctx.allows("mcsl.file.upload.start")
+                                    {
+                                        warn!(
+                                            session_id = %frame.header.session_id,
+                                            "rejected unauthorized upload chunk binary frame"
+                                        );
+                                        continue;
+                                    }
                                     let ack = state.uploads.write_chunk(
                                         frame.header.session_id,
                                         frame.header.offset,

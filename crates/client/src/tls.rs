@@ -6,14 +6,18 @@ use std::io::{self, BufReader};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::serve::Listener;
 use rustls::ServerConfig;
 use rustls::pki_types::CertificateDer;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 use tracing::debug;
+
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Load a PEM certificate chain and private key into a [`TlsAcceptor`] supporting HTTP/1.1 + ALPN.
 pub fn load_tls_acceptor(
@@ -55,14 +59,63 @@ pub fn load_tls_acceptor(
 }
 
 /// [`axum::serve::Listener`] wrapper terminating TLS via `tokio-rustls`.
+///
+/// Each TLS handshake runs in its own task with a bounded timeout so a slow or stalled
+/// client cannot block the listener accept loop (Slowloris protection).
 pub struct TlsListener {
-    listener: TcpListener,
-    acceptor: TlsAcceptor,
+    local_addr: io::Result<SocketAddr>,
+    rx: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
+    accept_task: tokio::task::JoinHandle<()>,
 }
 
 impl TlsListener {
     pub fn new(listener: TcpListener, acceptor: TlsAcceptor) -> Self {
-        Self { listener, acceptor }
+        let local_addr = listener.local_addr();
+        let (tx, rx) = mpsc::channel(128);
+        let accept_task = tokio::spawn(async move {
+            loop {
+                let (tcp, addr) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        debug!(error = %err, "TCP accept error on TLS listener");
+                        if tx.is_closed() {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+                if tx.is_closed() {
+                    break;
+                }
+                let _ = tcp.set_nodelay(true);
+                let acceptor = acceptor.clone();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
+                        Ok(Ok(tls)) => {
+                            let _ = tx.send((tls, addr)).await;
+                        }
+                        Ok(Err(err)) => {
+                            debug!(peer = %addr, error = %err, "TLS handshake failed");
+                        }
+                        Err(_) => {
+                            debug!(peer = %addr, "TLS handshake timed out");
+                        }
+                    }
+                });
+            }
+        });
+        Self {
+            local_addr,
+            rx,
+            accept_task,
+        }
+    }
+}
+
+impl Drop for TlsListener {
+    fn drop(&mut self) {
+        self.accept_task.abort();
     }
 }
 
@@ -71,25 +124,16 @@ impl Listener for TlsListener {
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        loop {
-            let (tcp, addr) = match self.listener.accept().await {
-                Ok(pair) => pair,
-                Err(err) => {
-                    debug!(error = %err, "TCP accept error on TLS listener");
-                    continue;
-                }
-            };
-            let _ = tcp.set_nodelay(true);
-            match self.acceptor.accept(tcp).await {
-                Ok(tls) => return (tls, addr),
-                Err(err) => {
-                    debug!(peer = %addr, error = %err, "TLS handshake failed");
-                }
-            }
+        match self.rx.recv().await {
+            Some(pair) => pair,
+            None => std::future::pending().await,
         }
     }
 
     fn local_addr(&self) -> io::Result<Self::Addr> {
-        self.listener.local_addr()
+        match &self.local_addr {
+            Ok(addr) => Ok(*addr),
+            Err(err) => Err(io::Error::new(err.kind(), err.to_string())),
+        }
     }
 }

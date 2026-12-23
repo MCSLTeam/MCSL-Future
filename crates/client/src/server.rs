@@ -425,11 +425,15 @@ async fn upsert_node(
             .into_response();
     }
     let id = req.id.unwrap_or_else(Uuid::new_v4);
-    let node = state.registry.upsert(DaemonNode::new(
-        id,
-        req.name.trim(),
-        req.endpoint_url.trim(),
-    ));
+    let endpoint = req.endpoint_url.trim();
+    let mut node_record = DaemonNode::new(id, req.name.trim(), endpoint);
+    // Preserve pinned TOFU fingerprint when overwriting an existing node with the same endpoint.
+    if let Some(existing) = state.registry.get(id)
+        && existing.endpoint_url == endpoint
+    {
+        node_record.tofu_fingerprint = existing.tofu_fingerprint;
+    }
+    let node = state.registry.upsert(node_record);
     if let Some(tok) = req.token.as_deref().filter(|s| !s.is_empty())
         && let Err(e) = state.vault.set(node.id, tok)
     {
@@ -509,6 +513,60 @@ async fn delete_node(
     Json(json!({ "deleted": removed })).into_response()
 }
 
+fn percent_encode_query_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(
+                char::from_digit((byte >> 4) as u32, 16)
+                    .unwrap_or('0')
+                    .to_ascii_uppercase(),
+            );
+            out.push(
+                char::from_digit((byte & 0x0f) as u32, 16)
+                    .unwrap_or('0')
+                    .to_ascii_uppercase(),
+            );
+        }
+    }
+    out
+}
+
+/// Build the upstream WebSocket URL while stripping control-plane `client_token` (so remote
+/// daemons can never capture a user's JWT), preserving any existing query string on the endpoint,
+/// and percent-encoding the vaulted upstream daemon token.
+pub fn build_upstream_ws_url(
+    endpoint_url: &str,
+    raw_query: Option<&str>,
+    vault_token: Option<&str>,
+) -> String {
+    let mut params: Vec<String> = Vec::new();
+    let mut has_explicit_token = false;
+    if let Some(q) = raw_query {
+        for pair in q.split('&').filter(|p| !p.is_empty()) {
+            let key = pair.split('=').next().unwrap_or(pair);
+            if key == "client_token" {
+                continue;
+            }
+            if key == "token" && pair.split_once('=').is_some_and(|(_, v)| !v.is_empty()) {
+                has_explicit_token = true;
+            }
+            params.push(pair.to_owned());
+        }
+    }
+    if !has_explicit_token && let Some(secret) = vault_token.filter(|s| !s.is_empty()) {
+        params.push(format!("token={}", percent_encode_query_value(secret)));
+    }
+    if params.is_empty() {
+        return endpoint_url.to_owned();
+    }
+    let sep = if endpoint_url.contains('?') { '&' } else { '?' };
+    format!("{endpoint_url}{sep}{}", params.join("&"))
+}
+
 async fn ws_proxy(
     Path(daemon_id): Path<Uuid>,
     RawQuery(raw_query): RawQuery,
@@ -532,17 +590,12 @@ async fn ws_proxy(
             .into_response();
     };
 
-    // Prefer explicit `?token=...`; otherwise inject the node's decrypted token from the vault.
-    let has_explicit_token = query.get("token").is_some_and(|s| !s.is_empty());
-    let upstream_url = match (raw_query, has_explicit_token, state.vault.get(daemon_id)) {
-        (Some(q), true, _) if !q.is_empty() => format!("{}?{q}", node.endpoint_url),
-        (Some(q), false, Some(secret)) if !q.is_empty() => {
-            format!("{}?{q}&token={secret}", node.endpoint_url)
-        }
-        (_, false, Some(secret)) => format!("{}?token={secret}", node.endpoint_url),
-        (Some(q), _, None) if !q.is_empty() => format!("{}?{q}", node.endpoint_url),
-        _ => node.endpoint_url,
-    };
+    let vault_token = state.vault.get(daemon_id);
+    let upstream_url = build_upstream_ws_url(
+        &node.endpoint_url,
+        raw_query.as_deref(),
+        vault_token.as_deref(),
+    );
 
     let registry = Arc::clone(&state.registry);
     ws.on_upgrade(move |client_socket| {
@@ -619,5 +672,38 @@ async fn relay_socket(
     tokio::select! {
         () = c2u => debug!(daemon_id = %daemon_id, "client->upstream relay ended"),
         () = u2c => debug!(daemon_id = %daemon_id, "upstream->client relay ended"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_upstream_ws_url;
+
+    #[test]
+    fn build_upstream_ws_url_strips_client_jwt_encodes_secret_and_keeps_query() {
+        assert_eq!(
+            build_upstream_ws_url(
+                "wss://daemon.example/api/v2",
+                Some("client_token=secret.jwt.here&foo=bar"),
+                Some("tok+en/1=2&3"),
+            ),
+            "wss://daemon.example/api/v2?foo=bar&token=tok%2Ben%2F1%3D2%263"
+        );
+        assert_eq!(
+            build_upstream_ws_url(
+                "ws://127.0.0.1:11452/api/v2?region=cn",
+                Some("client_token=abc&token=explicit"),
+                Some("vault-unused"),
+            ),
+            "ws://127.0.0.1:11452/api/v2?region=cn&token=explicit"
+        );
+        assert_eq!(
+            build_upstream_ws_url(
+                "ws://127.0.0.1:11452/api/v2",
+                Some("client_token=only"),
+                None
+            ),
+            "ws://127.0.0.1:11452/api/v2"
+        );
     }
 }

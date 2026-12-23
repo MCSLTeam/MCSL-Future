@@ -134,6 +134,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       credentials: "same-origin",
     }).catch(() => {});
     localStorage.removeItem(TOKEN_STORAGE_KEY);
+    const { useMfpStore } = await import("./mfpStore.ts");
+    useMfpStore.getState().resetOnLogout();
     set({ user: null, token: null });
   },
 }));

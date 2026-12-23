@@ -12,7 +12,6 @@ import { useUiStore } from "../stores/uiStore.ts";
 export function SettingsPage() {
   const { locale, dark, setLocale, setDark, setSetupDone, t } = useUiStore();
   const { requireAuth, user, logout, authHeaders } = useAuthStore();
-  const isZh = locale === "zh-CN";
   const isAdmin = user?.role === "admin";
 
   const [users, setUsers] = useState<AuthUser[]>([]);
@@ -163,9 +162,7 @@ export function SettingsPage() {
               <div className="flex items-center gap-3">
                 <Users className="h-5 w-5 shrink-0 text-[var(--brand-text)]" />
                 <div>
-                  <div className="text-sm font-medium">
-                    {isZh ? "账号与权限 (RBAC)" : "Account & RBAC"}
-                  </div>
+                  <div className="text-sm font-medium">{t("auth.rbac_title")}</div>
                   <div className="text-xs text-[var(--muted)]">
                     {user.username} · {user.role}
                   </div>
@@ -173,7 +170,7 @@ export function SettingsPage() {
               </div>
               <Button size="sm" variant="secondary" onClick={() => void logout()}>
                 <LogOut className="h-3.5 w-3.5" />
-                {isZh ? "退出登录" : "Sign out"}
+                {t("auth.sign_out")}
               </Button>
             </div>
 
@@ -186,14 +183,14 @@ export function SettingsPage() {
                   <Input
                     value={newUsername}
                     onChange={(e) => setNewUsername(e.target.value)}
-                    placeholder={isZh ? "用户名" : "Username"}
+                    placeholder={t("auth.username")}
                     required
                   />
                   <Input
                     type="password"
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder={isZh ? "密码 (≥8)" : "Password (≥8)"}
+                    placeholder={t("auth.password_hint")}
                     required
                   />
                   <select
@@ -207,7 +204,7 @@ export function SettingsPage() {
                   </select>
                   <Button type="submit" size="sm" variant="primary">
                     <UserPlus className="h-3.5 w-3.5" />
-                    {isZh ? "添加用户" : "Add User"}
+                    {t("auth.add_user")}
                   </Button>
                 </form>
                 {userError && <p className="text-xs text-rose-500">{userError}</p>}
@@ -222,7 +219,7 @@ export function SettingsPage() {
                         size="sm"
                         variant="danger"
                         isIconOnly
-                        title={isZh ? "删除" : "Delete"}
+                        title={t("action.delete")}
                         onClick={() => void handleDeleteUser(u.id)}
                       >
                         <Trash2 className="h-3.5 w-3.5" />

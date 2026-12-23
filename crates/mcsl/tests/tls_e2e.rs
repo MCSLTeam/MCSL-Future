@@ -162,6 +162,39 @@ async fn tls_listener_handshake_and_wss_tofu_pinning_e2e() {
     assert!(pinned_fp.starts_with("sha256:"));
     let _ = ws.close(None).await;
 
+    // 4b. POST /api/client/nodes with the same id & endpoint must preserve pinned TOFU fingerprint.
+    let mut overwrite_stream = TcpStream::connect(c_addr_ws).await.unwrap();
+    let overwrite_body = json!({
+        "id": daemon_id,
+        "name": "TLS Daemon Renamed",
+        "endpoint_url": format!("wss://{d_addr_a}/api/v2"),
+    })
+    .to_string();
+    overwrite_stream
+        .write_all(
+            format!(
+                "POST /api/client/nodes HTTP/1.1\r\nHost: {c_addr_ws}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{overwrite_body}",
+                overwrite_body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut overwrite_resp = String::new();
+    overwrite_stream
+        .read_to_string(&mut overwrite_resp)
+        .await
+        .unwrap();
+    assert!(
+        overwrite_resp.starts_with("HTTP/1.1 201"),
+        "unexpected overwrite resp: {overwrite_resp}"
+    );
+    assert_eq!(
+        reg.get(daemon_id).unwrap().tofu_fingerprint.as_deref(),
+        Some(pinned_fp.as_str()),
+        "upsert_node must preserve TOFU fingerprint for unchanged endpoint"
+    );
+
     // 5. Rotate upstream daemon to cert_b on a new listener and verify TOFU rejects mismatch.
     let d_acceptor_b = load_tls_acceptor(&cert_b, &key_b).unwrap();
     let d_tcp_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
