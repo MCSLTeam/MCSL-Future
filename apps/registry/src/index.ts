@@ -1,136 +1,59 @@
-import http from "node:http";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
 
-export interface PluginManifest {
-  id: string;
-  name: string;
-  version: string;
-  description?: string;
-  authors?: string[];
-  protocol_version: string;
-  permissions?: string[];
-  hooks?: string[];
-  frontend_entry?: string | null;
+import { buildRegistryApp } from "./app.ts";
+import { RegistryStore } from "./store.ts";
+import { SchemaValidator } from "./validate.ts";
+import type { RegistryConfig } from "./types.ts";
+
+const rootDir = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+const port = Number(process.env.REGISTRY_PORT ?? 8741);
+const host = process.env.REGISTRY_HOST ?? "127.0.0.1";
+const dataDir = process.env.REGISTRY_DATA_DIR ?? join(rootDir, "data");
+const publicBaseUrl =
+  process.env.REGISTRY_PUBLIC_BASE_URL ?? `http://127.0.0.1:${port}`;
+const moderation = (process.env.REGISTRY_MODERATION ?? "off") === "on";
+const bootstrapAdminKey = process.env.REGISTRY_ADMIN_KEY;
+const maxPackageBytes = Number(process.env.REGISTRY_MAX_PACKAGE_BYTES ?? 10 * 1024 * 1024);
+const allowPublicRegistration =
+  (process.env.REGISTRY_ALLOW_PUBLIC_REGISTRATION ?? "on") === "on";
+const corsOrigins = (process.env.REGISTRY_CORS_ORIGINS ?? "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter((origin) => origin.length > 0);
+const rateLimitMax = Number(process.env.REGISTRY_RATE_LIMIT_MAX ?? 300);
+const rateLimitWindowMs = Number(process.env.REGISTRY_RATE_LIMIT_WINDOW_MS ?? 60_000);
+
+const config: RegistryConfig = {
+  dataDir,
+  publicBaseUrl,
+  moderation,
+  bootstrapAdminKey,
+  maxPackageBytes,
+  allowPublicRegistration,
+  corsOrigins,
+  rateLimitMax: Number.isFinite(rateLimitMax) ? rateLimitMax : 0,
+  rateLimitWindowMs: Number.isFinite(rateLimitWindowMs) ? rateLimitWindowMs : 60_000,
+};
+
+const store = new RegistryStore(dataDir);
+if (bootstrapAdminKey) {
+  await store.ensureAdminPublisher(bootstrapAdminKey);
 }
 
-export interface RegistryEntry {
-  manifest: PluginManifest;
-  download_url: string;
-  sha256: string;
-  verified: boolean;
-  categories: string[];
-}
+const schemaJson = readFileSync(join(rootDir, "schemas", "mcsl-extension-1.0.schema.json"), "utf8");
+const schema = new SchemaValidator(schemaJson);
 
-export interface DeclarativeProviderSummary {
-  id: string;
-  display_name: string;
-  kind: "download_source" | "instance_template" | "runtime_detector" | "extension_widget";
-  description: string;
-}
+const { app } = await buildRegistryApp({ config, store, schema });
 
-export const BUILTIN_PROVIDERS: DeclarativeProviderSummary[] = [
-  {
-    id: "fastmirror",
-    display_name: "FastMirror",
-    kind: "download_source",
-    description: "FastMirror Minecraft core mirror",
-  },
-  {
-    id: "mcslsync",
-    display_name: "MCSLSync",
-    kind: "download_source",
-    description: "MCSLSync official core index",
-  },
-  {
-    id: "mslapi",
-    display_name: "MSLAPI",
-    kind: "download_source",
-    description: "MSL API download source",
-  },
-  {
-    id: "polarsmirror",
-    display_name: "PolarsMirror",
-    kind: "download_source",
-    description: "PolarsMirror core mirror",
-  },
-  {
-    id: "rainyun",
-    display_name: "RainYun",
-    kind: "download_source",
-    description: "RainYun mirror download source",
-  },
-];
-
-export class PluginRegistryStore {
-  private entries = new Map<string, RegistryEntry>();
-
-  upsert(entry: RegistryEntry): RegistryEntry {
-    if (!entry.manifest.id || !/^[a-z0-9._-]+$/.test(entry.manifest.id)) {
-      throw new Error("Invalid plugin manifest id");
-    }
-    this.entries.set(entry.manifest.id, entry);
-    return entry;
-  }
-
-  list(query?: string, category?: string): RegistryEntry[] {
-    const q = query?.trim().toLowerCase() ?? "";
-    const cat = category?.trim().toLowerCase() ?? "";
-    return Array.from(this.entries.values())
-      .filter((entry) => {
-        if (cat && !entry.categories.some((c) => c.toLowerCase() === cat)) return false;
-        if (!q) return true;
-        return (
-          entry.manifest.id.toLowerCase().includes(q) ||
-          entry.manifest.name.toLowerCase().includes(q) ||
-          (entry.manifest.description ?? "").toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
-  }
-
-  get(id: string): RegistryEntry | undefined {
-    return this.entries.get(id);
-  }
-}
-
-function sendJson(res: http.ServerResponse, status: number, payload: unknown) {
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
-  res.end(JSON.stringify(payload));
-}
-
-export function createRegistryServer(store = new PluginRegistryStore()) {
-  return http.createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
-
-    if (req.method === "GET" && url.pathname === "/health") {
-      return sendJson(res, 200, { status: "ok", service: "mcsl-registry" });
-    }
-
-    if (req.method === "GET" && url.pathname === "/v1/providers") {
-      return sendJson(res, 200, { providers: BUILTIN_PROVIDERS });
-    }
-
-    if (req.method === "GET" && url.pathname === "/v1/plugins") {
-      const q = url.searchParams.get("q") ?? undefined;
-      const category = url.searchParams.get("category") ?? undefined;
-      return sendJson(res, 200, { entries: store.list(q, category) });
-    }
-
-    if (req.method === "GET" && url.pathname.startsWith("/v1/plugins/")) {
-      const id = decodeURIComponent(url.pathname.slice("/v1/plugins/".length));
-      const found = store.get(id);
-      if (!found) return sendJson(res, 404, { error: "plugin not found" });
-      return sendJson(res, 200, { entry: found });
-    }
-
-    return sendJson(res, 404, { error: "not found" });
-  });
-}
-
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const port = Number(process.env.PORT ?? 11460);
-  const host = process.env.HOST ?? "127.0.0.1";
-  const server = createRegistryServer();
-  server.listen(port, host, () => {
-    console.log(`mcsl-registry listening on http://${host}:${port}`);
-  });
+try {
+  await app.listen({ port, host });
+  console.log(
+    `[registry] MCSL Plugin Registry listening on http://${host}:${port} (data: ${dataDir}, moderation: ${moderation ? "on" : "off"})`,
+  );
+} catch (error) {
+  console.error("[registry] failed to start:", error);
+  process.exit(1);
 }

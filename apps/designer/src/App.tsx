@@ -1,104 +1,122 @@
-import { useMemo, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Boxes, RotateCcw } from "lucide-react";
 
-import { PROTOCOL_VERSION } from "@mcslteam/mcsl-protocol-ts";
-import { Badge, Button, Card, Input, Label, TextArea } from "@mcslteam/mcsl-ui-kit";
+import { defaultProject, type DesignerProject } from "./project.ts";
+import { ManifestEditor } from "./editors/ManifestEditor.tsx";
+import { UiEditor } from "./editors/UiEditor.tsx";
+import { ThemeEditor } from "./editors/ThemeEditor.tsx";
+import { BuildPanel } from "./editors/BuildPanel.tsx";
+import { LoadPanel, buildProjectFromPackage, type LoadedProjectInput } from "./editors/LoadPanel.tsx";
+import { DESIGNER_LANG_OPTIONS, setDesignerLang, useLang, useT, type DesignerLang } from "./i18n.ts";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+type Tab = "manifest" | "ui" | "theme" | "build" | "load";
+
+const TABS: { id: Tab; labelKey: string }[] = [
+  { id: "manifest", labelKey: "tab.manifest" },
+  { id: "ui", labelKey: "tab.ui" },
+  { id: "theme", labelKey: "tab.theme" },
+  { id: "build", labelKey: "tab.build" },
+  { id: "load", labelKey: "tab.load" },
+];
+
+const STORAGE_KEY = "mcsl-plugin-designer.project.v1";
 
 export function App() {
-  const [id, setId] = useState("mcsl.example-plugin");
-  const [name, setName] = useState("Example Plugin");
-  const [version, setVersion] = useState("1.0.0");
-  const [description, setDescription] = useState("Out-of-process plugin for MCSL Future.");
-  const [hooks, setHooks] = useState("instance.started,instance.stopped");
-  const [permissions, setPermissions] = useState("instance.read");
-  const [copied, setCopied] = useState(false);
+  const [project, setProject] = useState<DesignerProject>(() => loadPersisted());
+  const [tab, setTab] = useState<Tab>("manifest");
+  const lang = useLang();
+  const t = useT();
 
-  const idValid = /^[a-z0-9._-]+$/.test(id) && id.length > 0;
-  const manifest = useMemo(
-    () => ({
-      id,
-      name,
-      version,
-      description,
-      protocol_version: PROTOCOL_VERSION,
-      permissions: permissions
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-      hooks: hooks
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-    }),
-    [id, name, version, description, permissions, hooks],
-  );
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
 
-  const jsonOutput = JSON.stringify(manifest, null, 2);
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(project));
+    } catch {
+      // storage unavailable (private mode) — fine
+    }
+  }, [project]);
 
-  async function handleCopy() {
-    await navigator.clipboard.writeText(jsonOutput);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+  function patch(change: Partial<DesignerProject>) {
+    setProject((previous) => ({ ...previous, ...change }));
+  }
+
+  function loadProject(input: LoadedProjectInput) {
+    setProject((previous) => ({
+      ...previous,
+      packageId: input.packageId || previous.packageId,
+      version: input.version || previous.version,
+      publisher: input.publisher || previous.publisher,
+      displayName: input.displayName || previous.displayName,
+      uiAuthoringJson5: input.uiJson ?? previous.uiAuthoringJson5,
+      themeJson5: input.themeJson ?? previous.themeJson5,
+    }));
+    setTab("manifest");
   }
 
   return (
-    <main className="mx-auto max-w-5xl space-y-6 p-6 md:p-10">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">MCSL Plugin Designer</h1>
-          <p className="text-sm text-[var(--muted)]">
-            Generate validated out-of-process plugin manifests (MFP v{PROTOCOL_VERSION}).
-          </p>
+    <div className="app-shell">
+      <header className="app-header">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-emerald-500/20 bg-emerald-500/10 text-emerald-300"><Boxes className="size-4" /></div>
+          <div className="min-w-0">
+            <h1 className="m-0 truncate text-base font-semibold text-zinc-50">MCSL Plugin Designer</h1>
+            <p className="m-0 truncate text-[11px] text-zinc-500">{t("shell.subtitle")} · <code className="text-emerald-300">.mpx</code></p>
+          </div>
         </div>
-        <Badge tone={idValid ? "success" : "danger"}>{idValid ? "Valid Manifest" : "Invalid ID"}</Badge>
-      </div>
+        <div className="designer-header-actions">
+          <span className="hidden truncate font-mono text-xs text-zinc-500 lg:inline">{project.packageId}@{project.version}</span>
+          <Select value={lang} onValueChange={(value) => setDesignerLang(value as DesignerLang)}>
+            <SelectTrigger className="h-8 min-w-32 border-zinc-800 bg-zinc-950/70 text-xs"><SelectValue>{DESIGNER_LANG_OPTIONS.find((option) => option.value === lang)?.label}</SelectValue></SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {DESIGNER_LANG_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          <Button
+            variant="outline"
+            size="sm"
+            className="border-zinc-800 bg-zinc-950/70 text-zinc-200 hover:bg-zinc-900"
+            onClick={() => { if (window.confirm(t("action.resetConfirm"))) setProject(defaultProject()); }}
+          >
+            <RotateCcw data-icon="inline-start" /> {t("action.reset")}
+          </Button>
+        </div>
+      </header>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Card className="space-y-4 p-6">
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium">Plugin ID</Label>
-            <Input value={id} onChange={(e) => setId(e.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium">Display Name</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium">Version</Label>
-            <Input value={version} onChange={(e) => setVersion(e.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium">Description</Label>
-            <TextArea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              rows={3}
-              fullWidth
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium">Permissions (comma-separated)</Label>
-            <Input value={permissions} onChange={(e) => setPermissions(e.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium">Hooks (comma-separated)</Label>
-            <Input value={hooks} onChange={(e) => setHooks(e.target.value)} />
-          </div>
-        </Card>
-
-        <Card className="space-y-3 p-6">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold">plugin.manifest.json</span>
-            <Button size="sm" variant="primary" onClick={() => void handleCopy()}>
-              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? "Copied" : "Copy JSON"}
-            </Button>
-          </div>
-          <pre className="overflow-x-auto rounded-lg border border-[var(--border)] bg-[var(--background)] p-4 font-mono text-xs">
-            {jsonOutput}
-          </pre>
-        </Card>
-      </div>
-    </main>
+      <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)} className="designer-tabs">
+        <div className="designer-tab-scroll">
+          <TabsList variant="line" className="tab-bar">
+            {TABS.map((item) => <TabsTrigger key={item.id} value={item.id} className="tab">{t(item.labelKey)}</TabsTrigger>)}
+          </TabsList>
+        </div>
+        <main className="app-main designer-page-enter">
+          <TabsContent value="manifest"><ManifestEditor project={project} onChange={patch} /></TabsContent>
+          <TabsContent value="ui"><UiEditor project={project} onChange={patch} /></TabsContent>
+          <TabsContent value="theme"><ThemeEditor project={project} onChange={patch} /></TabsContent>
+          <TabsContent value="build"><BuildPanel project={project} onChange={patch} /></TabsContent>
+          <TabsContent value="load"><LoadPanel onLoadProject={loadProject} /></TabsContent>
+        </main>
+      </Tabs>
+    </div>
   );
 }
+
+function loadPersisted(): DesignerProject {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return defaultProject();
+    const parsed = JSON.parse(raw) as DesignerProject;
+    return { ...defaultProject(), ...parsed };
+  } catch {
+    return defaultProject();
+  }
+}
+
+export { buildProjectFromPackage };
