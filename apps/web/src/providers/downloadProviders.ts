@@ -297,3 +297,65 @@ registerDownloadProvider({
       .sort((a, b) => compareBuildLabelsDesc(a.label, b.label));
   },
 });
+
+// 5. RainYun (WPF RainYunProvider.xaml.cs / AList.cs)
+// Uses current RainYun AList path `/minecraft` (WPF previously referenced `/服务端合集` which now returns 500).
+registerDownloadProvider({
+  id: "rainyun",
+  displayName: "RainYun",
+  descriptionEn: "RainYun AList mirror with Minecraft cores, Terraria, PalWorld, and more.",
+  descriptionZh: "雨云 AList 镜像源（含 Minecraft 核心、Terraria、PalWorld 等服务端）。",
+  fetchCores: async () => {
+    const json = await mirrorGet<{
+      code?: number;
+      message?: string;
+      data?: { content?: Array<{ name: string; is_dir?: boolean }> };
+    }>("rainyun");
+    if (json.code && json.code !== 200) {
+      throw new Error(json.message ?? `RainYun error ${json.code}`);
+    }
+    return (json.data?.content ?? [])
+      .filter((item) => item.is_dir !== false)
+      .map((item) => ({
+        id: item.name,
+        name: item.name,
+      }));
+  },
+  fetchBuilds: async (core) => {
+    const json = await mirrorGet<{
+      code?: number;
+      message?: string;
+      data?: { content?: Array<{ name: string; size?: number; is_dir?: boolean }> };
+    }>(`rainyun/${encodeURIComponent(core.id)}`);
+    if (json.code && json.code !== 200) {
+      throw new Error(json.message ?? `RainYun error ${json.code}`);
+    }
+    return (json.data?.content ?? [])
+      .filter((item) => item.is_dir === false)
+      .map((item) => {
+        const mb =
+          typeof item.size === "number" && item.size > 0
+            ? ` (${(item.size / 1024 / 1024).toFixed(1)} MB)`
+            : "";
+        return {
+          id: item.name,
+          label: `${item.name}${mb}`,
+          filename: item.name,
+        };
+      })
+      .sort((a, b) => compareBuildLabelsDesc(a.id, b.id));
+  },
+  resolveDownloadUrl: async (core, build) => {
+    const json = await mirrorGet<{
+      code?: number;
+      message?: string;
+      data?: { raw_url?: string };
+    }>(`rainyun/get/${encodeURIComponent(core.id)}/${encodeURIComponent(build.id)}`);
+    if (json.code && json.code !== 200) {
+      throw new Error(json.message ?? `RainYun error ${json.code}`);
+    }
+    const url = json.data?.raw_url;
+    if (!url) throw new Error("Download URL unavailable from RainYun");
+    return url;
+  },
+});

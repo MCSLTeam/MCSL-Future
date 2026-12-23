@@ -1,5 +1,5 @@
 //! Allowlisted server-side HTTP proxy for WPF-compatible resource download mirrors
-//! (`FastMirror`, `MCSLSync`, `MSLAPI`, `PolarsMirror`) so the WebUI avoids browser CORS blocks.
+//! (`FastMirror`, `MCSLSync`, `MSLAPI`, `PolarsMirror`, `RainYun`) so the WebUI avoids browser CORS blocks.
 
 use std::error::Error as StdError;
 use std::sync::OnceLock;
@@ -164,6 +164,27 @@ pub async fn proxy_mirror(provider: &str, rest: &[&str]) -> Response {
             }
             fetch_json(format!(
                 "https://mirror.polars.cc/api/query/minecraft/core/{core_id}"
+            ))
+            .await
+        }
+        ("rainyun", []) => {
+            fetch_json("https://mirrors.rainyun.com/api/fs/list?path=/minecraft".into()).await
+        }
+        ("rainyun", [core]) => {
+            if !valid_segment(core) {
+                return bad_segment();
+            }
+            fetch_json(format!(
+                "https://mirrors.rainyun.com/api/fs/list?path=/minecraft/{core}"
+            ))
+            .await
+        }
+        ("rainyun", ["get", core, file]) => {
+            if !valid_segment(core) || !valid_segment(file) {
+                return bad_segment();
+            }
+            fetch_json(format!(
+                "https://mirrors.rainyun.com/api/fs/get?path=/minecraft/{core}/{file}"
             ))
             .await
         }
