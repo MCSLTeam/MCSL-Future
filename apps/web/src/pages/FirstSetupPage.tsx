@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { LOCALE_LABELS, SUPPORTED_LOCALES, type Locale } from "@mcslteam/mcsl-locales";
+import { McslLogo } from "../components/McslLogo.tsx";
 import { Button, Card, Checkbox, Input, Label, ListBox, Select } from "@mcslteam/mcsl-ui-kit";
 
 import { useMfpStore } from "../stores/mfpStore.ts";
@@ -99,7 +100,7 @@ export function FirstSetupPage() {
         {/* Header — bare logo without any box shell */}
         <div className="relative z-10 flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <img src="/logo.svg" alt="MCSL Future" className="h-10 w-10 shrink-0" />
+            <McslLogo className="h-10 w-10 shrink-0" />
             <div className="min-w-0">
               <h1 className="truncate text-xl font-bold tracking-tight">
                 {t("app.name")} <span className="text-[var(--brand-text)]">{t("app.brand")}</span>
@@ -174,7 +175,7 @@ export function FirstSetupPage() {
             >
               {step === 1 && (
                 <div className="flex flex-col items-center justify-center gap-6 py-4 text-center">
-                  <img src="/logo.svg" alt="MCSL Future" className="h-20 w-20" />
+                  <McslLogo className="h-20 w-20" />
                   <div>
                     <h2 className="text-xl font-bold">{t("setup.title")}</h2>
                     <p className="mt-2 max-w-md text-sm leading-relaxed text-[var(--muted)]">

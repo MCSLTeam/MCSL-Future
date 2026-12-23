@@ -32,6 +32,7 @@ import {
 } from "@mcslteam/mcsl-ui-kit";
 
 import type { WebhookRecord } from "../api/types.ts";
+import { McslLogo } from "../components/McslLogo.tsx";
 import { useAuthStore, type AuthUser, type UserRole } from "../stores/authStore.ts";
 import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
@@ -602,7 +603,7 @@ export function HelpPage() {
   return (
     <section className="space-y-5">
       <Card className="flex-row items-center gap-4 p-6">
-        <img src="/logo.svg" alt="MCSL Future" className="h-12 w-12 shrink-0" />
+        <McslLogo className="h-12 w-12 shrink-0" />
         <div className="min-w-0">
           <div className="text-lg font-bold">
             {t("app.name")} <span className="text-[var(--brand-text)]">{t("app.brand")}</span>

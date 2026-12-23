@@ -1,6 +1,6 @@
 // MCSL Future Service Worker: cache-first for immutable hashed assets,
 // network-first for SPA navigation, strict bypass for /api/* and /proxy/*.
-const CACHE_NAME = "mcsl-future-v6";
+const CACHE_NAME = "mcsl-future-v7";
 const PRECACHE_URLS = ["/", "/index.html", "/logo.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {

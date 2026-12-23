@@ -3,6 +3,7 @@ import { Lock, ShieldCheck } from "lucide-react";
 
 import { Button, Card, Input, Label } from "@mcslteam/mcsl-ui-kit";
 
+import { McslLogo } from "../components/McslLogo.tsx";
 import { useAuthStore } from "../stores/authStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 
@@ -32,7 +33,7 @@ export function AuthGate() {
     <div className="flex min-h-screen items-center justify-center bg-[var(--background)] p-4 text-[var(--foreground)]">
       <Card className="w-full max-w-md space-y-5 p-6">
         <div className="flex items-center gap-3">
-          <img src="/logo.svg" alt="MCSL Future" className="h-10 w-10 shrink-0" />
+          <McslLogo className="h-10 w-10 shrink-0" />
           <div>
             <h1 className="text-lg font-bold tracking-tight">
               {t(initialized ? "auth.login_title" : "auth.setup_title")}

@@ -21,6 +21,7 @@ import {
 import { LOCALE_LABELS, type TranslationKey } from "@mcslteam/mcsl-locales";
 import { Button } from "@mcslteam/mcsl-ui-kit";
 
+import { McslLogo } from "../components/McslLogo.tsx";
 import { useUiStore } from "../stores/uiStore.ts";
 
 const NAV_ITEMS: Array<{ to: string; labelKey: TranslationKey; icon: typeof Home; end?: boolean }> =
@@ -316,7 +317,7 @@ export function AppShell() {
       {/* Mobile top bar */}
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-3 md:hidden">
         <div className="flex items-center gap-2">
-          <img src="/logo.svg" alt="MCSL" className="h-7 w-7 shrink-0" />
+          <McslLogo className="h-7 w-7 shrink-0" />
           <span className="text-sm font-bold tracking-tight">MCSL</span>
         </div>
         <div className="flex items-center gap-1">
@@ -361,7 +362,7 @@ export function AppShell() {
         <div className="shrink-0 border-b border-[var(--border)] px-2">
           <div className="relative flex h-14 items-center">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center">
-              <img src="/logo.svg" alt="MCSL" className="h-7 w-7 shrink-0" />
+              <McslLogo className="h-7 w-7 shrink-0" />
             </div>
             <motion.span
               initial={false}
