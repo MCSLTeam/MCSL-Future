@@ -102,6 +102,7 @@ async fn root_info(State(state): State<Arc<DaemonState>>) -> impl IntoResponse {
     Json(json!({
         "service": "mcsl-daemon",
         "node_id": state.node_id,
+        "daemon_version": env!("CARGO_PKG_VERSION"),
         "protocol_version": PROTOCOL_VERSION,
         "start_timestamp": state.start_timestamp_ms,
         "server_time": now_ms(),

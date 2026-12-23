@@ -29,6 +29,7 @@ import {
 } from "../providers/downloadProviders.ts";
 import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
+import { sequenceMcVersions } from "../utils/mcVersion.ts";
 
 interface DownloadTask {
   id: string;
@@ -54,6 +55,7 @@ export function DownloadsPage() {
   const [mirrorError, setMirrorError] = useState<string | null>(null);
 
   const [selectedCore, setSelectedCore] = useState<CoreSummary | null>(null);
+  const [selectedCoreDesc, setSelectedCoreDesc] = useState<string | undefined>(undefined);
   const [versions, setVersions] = useState<string[]>([]);
   const [selectedVersion, setSelectedVersion] = useState<string>("");
   const [builds, setBuilds] = useState<BuildSummary[]>([]);
@@ -83,6 +85,7 @@ export function DownloadsPage() {
     setLoadingCores(true);
     setMirrorError(null);
     setSelectedCore(null);
+    setSelectedCoreDesc(undefined);
     setVersions([]);
     setSelectedVersion("");
     setBuilds([]);
@@ -110,13 +113,16 @@ export function DownloadsPage() {
   async function handleSelectCore(core: CoreSummary) {
     if (!activeProvider) return;
     setSelectedCore(core);
+    setSelectedCoreDesc(core.description);
     setBuilds([]);
     setMirrorError(null);
     try {
-      let vers = core.versions ?? [];
-      if (activeProvider.fetchVersions) {
-        vers = await activeProvider.fetchVersions(core);
-      }
+      const [rawVers, desc] = await Promise.all([
+        activeProvider.fetchVersions ? activeProvider.fetchVersions(core) : Promise.resolve(core.versions ?? []),
+        activeProvider.fetchDescription ? activeProvider.fetchDescription(core) : Promise.resolve(core.description),
+      ]);
+      if (desc) setSelectedCoreDesc(desc);
+      const vers = sequenceMcVersions(rawVers);
       setVersions(vers);
       const firstVer = vers[0] ?? "";
       setSelectedVersion(firstVer);
@@ -335,6 +341,10 @@ export function DownloadsPage() {
               </h2>
             </div>
 
+            {selectedCore && selectedCoreDesc && (
+              <p className="text-xs text-[var(--muted)]">{selectedCoreDesc}</p>
+            )}
+
             {selectedCore && versions.length > 0 && (
               <div className="space-y-1.5">
                 <Label className="text-xs font-medium">
@@ -381,6 +391,11 @@ export function DownloadsPage() {
                       {b.sha1 && (
                         <div className="truncate font-mono text-[10px] text-[var(--muted)]">
                           SHA-1: {b.sha1}
+                        </div>
+                      )}
+                      {b.sha256 && (
+                        <div className="truncate font-mono text-[10px] text-[var(--muted)]">
+                          SHA-256: {b.sha256}
                         </div>
                       )}
                     </div>

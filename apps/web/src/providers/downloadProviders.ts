@@ -6,6 +6,10 @@
  */
 
 import { useAuthStore } from "../stores/authStore.ts";
+import {
+  compareBuildLabelsDesc,
+  sequenceMcVersions,
+} from "../utils/mcVersion.ts";
 
 export interface CoreSummary {
   id: string;
@@ -23,6 +27,7 @@ export interface BuildSummary {
   mcVersion?: string;
   filename: string;
   sha1?: string;
+  sha256?: string;
   downloadUrl?: string;
 }
 
@@ -32,9 +37,63 @@ export interface DownloadProviderAdapter {
   descriptionEn: string;
   descriptionZh: string;
   fetchCores: () => Promise<CoreSummary[]>;
+  fetchDescription?: (core: CoreSummary) => Promise<string | undefined>;
   fetchVersions?: (core: CoreSummary) => Promise<string[]>;
   fetchBuilds: (core: CoreSummary, mcVersion?: string) => Promise<BuildSummary[]>;
   resolveDownloadUrl?: (core: CoreSummary, build: BuildSummary, mcVersion?: string) => Promise<string>;
+}
+
+/**
+ * Port of WPF `MSLAPI.SerializeCoreName` with graceful title-case fallback
+ * for newer server types instead of returning `"Unknown"`.
+ */
+const MSL_CORE_NAMES: Readonly<Record<string, string>> = {
+  paper: "Paper",
+  purpur: "Purpur",
+  leaf: "Leaf",
+  leaves: "Leaves",
+  divinemc: "DivineMC",
+  canvas: "Canvas",
+  lophine: "Lophine",
+  spigot: "Spigot",
+  arclight: "Arclight",
+  "arclight-forge": "ArclightForge",
+  "arclight-fabric": "ArclightFabric",
+  "arclight-neoforge": "ArclightNeoForge",
+  spongevanilla: "SpongeVanilla",
+  youer: "Youer",
+  mohist: "Mohist",
+  catserver: "CatServer",
+  banner: "Banner",
+  silkard: "Silkard",
+  spongeforge: "SpongeForge",
+  forge: "Forge",
+  neoforge: "NeoForge",
+  fabric: "Fabric",
+  bukkit: "Bukkit",
+  vanilla: "Vanilla",
+  "vanilla-snapshot": "Vanilla Snapshot",
+  folia: "Folia",
+  lightfall: "Lightfall",
+  pufferfish: "Pufferfish",
+  pufferfish_purpur: "Pufferfish(Purpur)",
+  pufferfishplus: "Pufferfish+",
+  pufferfishplus_purpur: "Pufferfish+(Purpur)",
+  travertine: "Travertine",
+  bungeecord: "BungeeCord",
+  velocity: "Velocity",
+  nukkitx: "NukkitX",
+  quilt: "Quilt",
+};
+
+export function serializeMslCoreName(core: string): string {
+  const mapped = MSL_CORE_NAMES[core];
+  if (mapped) return mapped;
+  return core
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
 }
 
 async function mirrorGet<T>(path: string): Promise<T> {
@@ -85,7 +144,7 @@ registerDownloadProvider({
       tag: item.tag,
       homepage: item.homepage,
       recommended: item.recommend,
-      versions: item.mc_versions ?? [],
+      versions: sequenceMcVersions(item.mc_versions ?? []),
     }));
   },
   fetchBuilds: async (core, mcVersion) => {
@@ -101,14 +160,16 @@ registerDownloadProvider({
         }>;
       };
     }>(`fastmirror/${encodeURIComponent(core.id)}/${encodeURIComponent(ver)}`);
-    return (json.data?.builds ?? []).map((b) => ({
-      id: `${b.name}-${b.core_version}`,
-      label: `${b.name} ${b.core_version}`,
-      mcVersion: b.mc_version,
-      filename: `${b.name}-${b.mc_version}-${b.core_version}.jar`,
-      sha1: b.sha1,
-      downloadUrl: `https://download.fastmirror.net/download/${encodeURIComponent(b.name)}/${encodeURIComponent(b.mc_version)}/${encodeURIComponent(b.core_version)}`,
-    }));
+    return (json.data?.builds ?? [])
+      .map((b) => ({
+        id: `${b.name}-${b.core_version}`,
+        label: `${b.name} ${b.core_version}`,
+        mcVersion: b.mc_version,
+        filename: `${b.name}-${b.mc_version}-${b.core_version}.jar`,
+        sha1: b.sha1,
+        downloadUrl: `https://download.fastmirror.net/download/${encodeURIComponent(b.name)}/${encodeURIComponent(b.mc_version)}/${encodeURIComponent(b.core_version)}`,
+      }))
+      .sort((a, b) => compareBuildLabelsDesc(a.label, b.label));
   },
 });
 
@@ -126,26 +187,30 @@ registerDownloadProvider({
     const json = await mirrorGet<{ data?: { versions?: string[] } }>(
       `mcslsync/${encodeURIComponent(core.id)}`,
     );
-    return json.data?.versions ?? [];
+    return sequenceMcVersions(json.data?.versions ?? []);
   },
   fetchBuilds: async (core, mcVersion) => {
     if (!mcVersion) return [];
     const json = await mirrorGet<{ data?: { builds?: string[] } }>(
       `mcslsync/${encodeURIComponent(core.id)}/${encodeURIComponent(mcVersion)}`,
     );
-    return (json.data?.builds ?? []).map((build) => ({
-      id: build,
-      label: `${core.name} ${mcVersion} (${build})`,
-      mcVersion,
-      filename: `${core.name}-${mcVersion}-${build}.jar`,
-    }));
+    return (json.data?.builds ?? [])
+      .map((build) => ({
+        id: build,
+        label: `${core.name} ${mcVersion} (${build})`,
+        mcVersion,
+        filename: `${core.name}-${mcVersion}-${build}.jar`,
+      }))
+      .sort((a, b) => compareBuildLabelsDesc(a.id, b.id));
   },
   resolveDownloadUrl: async (core, build, mcVersion) => {
     if (!mcVersion) throw new Error("Minecraft version required");
-    const json = await mirrorGet<{ data?: { download_url?: string; url?: string } }>(
+    const json = await mirrorGet<{
+      data?: { build?: { download_url?: string }; download_url?: string; url?: string };
+    }>(
       `mcslsync/${encodeURIComponent(core.id)}/${encodeURIComponent(mcVersion)}/${encodeURIComponent(build.id)}`,
     );
-    const url = json.data?.download_url ?? json.data?.url;
+    const url = json.data?.build?.download_url ?? json.data?.download_url ?? json.data?.url;
     if (!url) throw new Error("Download URL unavailable from MCSLSync");
     return url;
   },
@@ -159,22 +224,36 @@ registerDownloadProvider({
   descriptionZh: "MSL v3 服务端核心与版本镜像源。",
   fetchCores: async () => {
     const json = await mirrorGet<{ data?: { types?: string[] } }>("mslapi");
-    return (json.data?.types ?? []).map((name) => ({ id: name, name }));
+    return (json.data?.types ?? []).map((raw) => ({
+      id: raw,
+      name: serializeMslCoreName(raw),
+    }));
+  },
+  fetchDescription: async (core) => {
+    const json = await mirrorGet<{ data?: { description?: string } }>(
+      `mslapi/desc/${encodeURIComponent(core.id)}`,
+    ).catch(() => null);
+    return json?.data?.description;
   },
   fetchVersions: async (core) => {
     const json = await mirrorGet<{ data?: { versionList?: string[] } }>(
       `mslapi/${encodeURIComponent(core.id)}`,
     );
-    return json.data?.versionList ?? [];
+    return sequenceMcVersions(json.data?.versionList ?? []);
   },
   fetchBuilds: async (core, mcVersion) => {
     if (!mcVersion) return [];
+    const json = await mirrorGet<{ data?: { url?: string; sha256?: string } }>(
+      `mslapi/${encodeURIComponent(core.id)}/${encodeURIComponent(mcVersion)}`,
+    ).catch(() => null);
     return [
       {
         id: mcVersion,
         label: `${core.name} ${mcVersion}`,
         mcVersion,
-        filename: `${core.name}-${mcVersion}.jar`,
+        filename: `${core.id}-${mcVersion}.jar`,
+        sha256: json?.data?.sha256,
+        downloadUrl: json?.data?.url,
       },
     ];
   },
@@ -208,11 +287,13 @@ registerDownloadProvider({
     const list = await mirrorGet<
       Array<{ name: string; downloadUrl: string }>
     >(`polars/${encodeURIComponent(core.id)}`);
-    return (Array.isArray(list) ? list : []).map((item) => ({
-      id: item.name,
-      label: item.name,
-      filename: item.name,
-      downloadUrl: item.downloadUrl,
-    }));
+    return (Array.isArray(list) ? list : [])
+      .map((item) => ({
+        id: item.name,
+        label: item.name,
+        filename: item.name,
+        downloadUrl: item.downloadUrl,
+      }))
+      .sort((a, b) => compareBuildLabelsDesc(a.label, b.label));
   },
 });

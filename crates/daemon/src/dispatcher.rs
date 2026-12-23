@@ -1975,6 +1975,7 @@ fn dispatch_request_inner(
             id,
             json!({
                 "node_id": state.node_id,
+                "daemon_version": env!("CARGO_PKG_VERSION"),
                 "protocol_version": PROTOCOL_VERSION,
                 "start_timestamp": state.start_timestamp_ms,
                 "os": std::env::consts::OS,

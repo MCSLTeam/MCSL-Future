@@ -250,6 +250,7 @@ async fn root_info(State(state): State<Arc<ClientState>>) -> impl IntoResponse {
     let node_count = state.registry.list().len();
     Json(json!({
         "service": "mcsl-client",
+        "client_version": env!("CARGO_PKG_VERSION"),
         "protocol_version": PROTOCOL_VERSION,
         "node_count": node_count,
         "auth_required": state.auth.require_auth(),

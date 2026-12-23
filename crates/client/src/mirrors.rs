@@ -1,6 +1,8 @@
 //! Allowlisted server-side HTTP proxy for WPF-compatible resource download mirrors
 //! (`FastMirror`, `MCSLSync`, `MSLAPI`, `PolarsMirror`) so the WebUI avoids browser CORS blocks.
 
+use std::error::Error as StdError;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use axum::Json;
@@ -8,7 +10,32 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-const MIRROR_TIMEOUT: Duration = Duration::from_secs(10);
+const MIRROR_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn shared_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(MIRROR_TIMEOUT)
+                .user_agent(concat!("MCSL-Future/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|err| format_error_chain(&err))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn format_error_chain(err: &dyn StdError) -> String {
+    let mut out = err.to_string();
+    let mut src = err.source();
+    while let Some(cause) = src {
+        out.push_str(": ");
+        out.push_str(&cause.to_string());
+        src = cause.source();
+    }
+    out
+}
 
 fn valid_segment(s: &str) -> bool {
     !s.is_empty()
@@ -19,11 +46,7 @@ fn valid_segment(s: &str) -> bool {
 }
 
 async fn fetch_json(url: String) -> Response {
-    let client = match reqwest::Client::builder()
-        .timeout(MIRROR_TIMEOUT)
-        .user_agent("MCSL-Future/2.0")
-        .build()
-    {
+    let client = match shared_client() {
         Ok(c) => c,
         Err(err) => {
             return (
@@ -38,7 +61,7 @@ async fn fetch_json(url: String) -> Response {
         Err(err) => {
             return (
                 StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": format!("mirror request failed: {err}") })),
+                Json(json!({ "error": format!("mirror request failed: {}", format_error_chain(&err)) })),
             )
                 .into_response();
         }
@@ -54,7 +77,7 @@ async fn fetch_json(url: String) -> Response {
         Ok(body) => (StatusCode::OK, Json(body)).into_response(),
         Err(err) => (
             StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": format!("invalid mirror JSON: {err}") })),
+            Json(json!({ "error": format!("invalid mirror JSON: {}", format_error_chain(&err)) })),
         )
             .into_response(),
     }
@@ -104,6 +127,15 @@ pub async fn proxy_mirror(provider: &str, rest: &[&str]) -> Response {
         }
         ("mslapi", []) => {
             fetch_json("https://api.mslmc.cn/v3/query/available_server_types".into()).await
+        }
+        ("mslapi", ["desc", core]) => {
+            if !valid_segment(core) {
+                return bad_segment();
+            }
+            fetch_json(format!(
+                "https://api.mslmc.cn/v3/query/servers_description/{core}"
+            ))
+            .await
         }
         ("mslapi", [core]) => {
             if !valid_segment(core) {

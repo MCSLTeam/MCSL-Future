@@ -11,7 +11,6 @@ import {
   Server,
   Trash2,
   Wifi,
-  WifiOff,
   X,
 } from "lucide-react";
 
@@ -30,10 +29,12 @@ import type { DaemonNodeEntry, MonitoringSnapshot } from "../api/types.ts";
 import { useAuthStore } from "../stores/authStore.ts";
 import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
+import { formatVersionTag } from "../utils/mcVersion.ts";
 
 interface NodeTelemetry {
   os?: string;
   arch?: string;
+  daemonVersion?: string;
   protocolVersion?: string;
   cpuPct: number;
   memPct: number;
@@ -87,7 +88,6 @@ export function DaemonsPage() {
     removeNode,
     setActiveNode,
     connectNode,
-    disconnectNode,
     client,
   } = useMfpStore();
 
@@ -126,10 +126,12 @@ export function DaemonsPage() {
             const [mon, sys] = await Promise.all([
               c.request<MonitoringSnapshot>("mcsl.monitoring.current.get", {}),
               c
-                .request<{ os: string; arch: string; protocol_version: string }>(
-                  "mcsl.system.info.get",
-                  {},
-                )
+                .request<{
+                  os: string;
+                  arch: string;
+                  daemon_version?: string;
+                  protocol_version: string;
+                }>("mcsl.system.info.get", {})
                 .catch(() => null),
             ]);
             const memUsed = mon.memory_used_bytes ?? 0;
@@ -140,6 +142,7 @@ export function DaemonsPage() {
             next[node.id] = {
               os: sys?.os ?? mon.os,
               arch: sys?.arch ?? mon.arch,
+              daemonVersion: sys?.daemon_version,
               protocolVersion: sys?.protocol_version,
               cpuPct,
               memPct: memTotal > 0 ? (memUsed / memTotal) * 100 : 0,
@@ -397,13 +400,17 @@ export function DaemonsPage() {
                   <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
                     <span className="text-[var(--muted)]">{t("daemons.endpoint")}</span>
                     <span className="truncate text-right font-mono">{node.endpointUrl}</span>
-                    <span className="text-[var(--muted)]">{isZh ? "系统版本" : "System"}</span>
+                    <span className="text-[var(--muted)]">{t("daemons.system_version")}</span>
                     <span className="truncate text-right">
                       {info ? `${osLabel(info.os)} (${info.arch ?? "-"})` : "-"}
                     </span>
-                    <span className="text-[var(--muted)]">{isZh ? "协议版本" : "Daemon Protocol"}</span>
+                    <span className="text-[var(--muted)]">{t("daemons.daemon_version")}</span>
                     <span className="truncate text-right font-mono">
-                      {info?.protocolVersion ? `v${info.protocolVersion}` : "-"}
+                      {formatVersionTag(info?.daemonVersion)}
+                    </span>
+                    <span className="text-[var(--muted)]">{t("daemons.protocol_version")}</span>
+                    <span className="truncate text-right font-mono">
+                      {formatVersionTag(info?.protocolVersion)}
                     </span>
                   </div>
 
@@ -437,12 +444,7 @@ export function DaemonsPage() {
                         {t("daemons.set_active")}
                       </Button>
                     )}
-                    {isConnected ? (
-                      <Button size="sm" onClick={() => disconnectNode(node.id)}>
-                        <WifiOff className="h-3.5 w-3.5" />
-                        {t("action.disconnect")}
-                      </Button>
-                    ) : (
+                    {!isConnected && (
                       <Button size="sm" variant="primary" onClick={() => void connectNode(node.id)}>
                         <Wifi className="h-3.5 w-3.5" />
                         {t("action.connect")}
