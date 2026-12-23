@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Download,
@@ -72,6 +72,8 @@ export function DownloadsPage() {
   const [url, setUrl] = useState("");
   const [dest, setDest] = useState("downloads/server.jar");
   const [queueNotice, setQueueNotice] = useState<string | null>(null);
+  const coresReqRef = useRef(0);
+  const buildsReqRef = useRef(0);
 
   const activeProvider = getDownloadProvider(providerId);
 
@@ -88,6 +90,8 @@ export function DownloadsPage() {
   async function loadCores(id = providerId) {
     const adapter = getDownloadProvider(id);
     if (!adapter) return;
+    const reqId = ++coresReqRef.current;
+    buildsReqRef.current += 1;
     setLoadingCores(true);
     setMirrorError(null);
     setSelectedCore(null);
@@ -97,12 +101,14 @@ export function DownloadsPage() {
     setBuilds([]);
     try {
       const list = await adapter.fetchCores();
+      if (reqId !== coresReqRef.current) return;
       setCores(list);
     } catch (err) {
+      if (reqId !== coresReqRef.current) return;
       setCores([]);
       setMirrorError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingCores(false);
+      if (reqId === coresReqRef.current) setLoadingCores(false);
     }
   }
 
@@ -118,6 +124,7 @@ export function DownloadsPage() {
 
   async function handleSelectCore(core: CoreSummary) {
     if (!activeProvider) return;
+    const reqId = ++buildsReqRef.current;
     setSelectedCore(core);
     setSelectedCoreDesc(core.description);
     setBuilds([]);
@@ -127,6 +134,7 @@ export function DownloadsPage() {
         activeProvider.fetchVersions ? activeProvider.fetchVersions(core) : Promise.resolve(core.versions ?? []),
         activeProvider.fetchDescription ? activeProvider.fetchDescription(core) : Promise.resolve(core.description),
       ]);
+      if (reqId !== buildsReqRef.current) return;
       if (desc) setSelectedCoreDesc(desc);
       const vers = sequenceMcVersions(rawVers);
       setVersions(vers);
@@ -134,26 +142,31 @@ export function DownloadsPage() {
       setSelectedVersion(firstVer);
       setLoadingBuilds(true);
       const list = await activeProvider.fetchBuilds(core, firstVer || undefined);
+      if (reqId !== buildsReqRef.current) return;
       setBuilds(list);
     } catch (err) {
+      if (reqId !== buildsReqRef.current) return;
       setMirrorError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingBuilds(false);
+      if (reqId === buildsReqRef.current) setLoadingBuilds(false);
     }
   }
 
   async function handleSelectVersion(ver: string) {
     if (!activeProvider || !selectedCore) return;
+    const reqId = ++buildsReqRef.current;
     setSelectedVersion(ver);
     setLoadingBuilds(true);
     setMirrorError(null);
     try {
       const list = await activeProvider.fetchBuilds(selectedCore, ver);
+      if (reqId !== buildsReqRef.current) return;
       setBuilds(list);
     } catch (err) {
+      if (reqId !== buildsReqRef.current) return;
       setMirrorError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingBuilds(false);
+      if (reqId === buildsReqRef.current) setLoadingBuilds(false);
     }
   }
 
