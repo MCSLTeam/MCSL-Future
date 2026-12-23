@@ -166,7 +166,73 @@ impl RuntimeManager {
         Ok(())
     }
 
-    /// Best-effort detection of common runtimes available on `PATH`.
+    /// Serialize runtimes, defaults, and instance bindings for SQLite KV persistence.
+    pub fn export_json(&self) -> String {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let runtimes: Vec<_> = guard.runtimes.values().cloned().collect();
+        let defaults: HashMap<String, Uuid> = guard
+            .defaults
+            .iter()
+            .filter_map(|(k, v)| {
+                serde_json::to_value(k)
+                    .ok()?
+                    .as_str()
+                    .map(|s| (s.to_owned(), *v))
+            })
+            .collect();
+        serde_json::to_string(&json!({
+            "runtimes": runtimes,
+            "defaults": defaults,
+            "bindings": guard.bindings,
+        }))
+        .unwrap_or_else(|_| "{}".into())
+    }
+
+    /// Restore previously persisted runtimes, defaults, and instance bindings from JSON.
+    pub fn load_json(&self, raw: &str) {
+        let Ok(doc) = serde_json::from_str::<Value>(raw) else {
+            return;
+        };
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(arr) = doc.get("runtimes").and_then(Value::as_array) {
+            for item in arr {
+                if let Ok(rec) = serde_json::from_value::<RuntimeRecord>(item.clone()) {
+                    guard.runtimes.insert(rec.id, rec);
+                }
+            }
+        }
+        if let Some(obj) = doc.get("defaults").and_then(Value::as_object) {
+            for (k, v) in obj {
+                if let (Ok(kind), Some(id)) = (
+                    serde_json::from_value::<RuntimeKind>(Value::String(k.clone())),
+                    v.as_str().and_then(|s| Uuid::parse_str(s).ok()),
+                ) && guard.runtimes.contains_key(&id)
+                {
+                    guard.defaults.insert(kind, id);
+                }
+            }
+        }
+        if let Some(obj) = doc.get("bindings").and_then(Value::as_object) {
+            for (k, v) in obj {
+                if let (Ok(iid), Some(rid)) = (
+                    Uuid::parse_str(k),
+                    v.as_str().and_then(|s| Uuid::parse_str(s).ok()),
+                ) && guard.runtimes.contains_key(&rid)
+                {
+                    guard.bindings.insert(iid, rid);
+                }
+            }
+        }
+    }
+
+    /// Best-effort detection of runtimes on `PATH` and common JDK install directories,
+    /// probing real version strings via `<bin> -version` / `--version`.
     pub fn detect(&self) -> Vec<RuntimeRecord> {
         let candidates = [
             (RuntimeKind::Java, "java"),
@@ -174,26 +240,84 @@ impl RuntimeManager {
             (RuntimeKind::Python, "python3"),
             (RuntimeKind::Dotnet, "dotnet"),
         ];
+        let mut seen_paths = HashSet::new();
         let mut found = Vec::new();
+
+        let mut push_if_new = |kind: RuntimeKind, path: std::path::PathBuf| {
+            let key = std::fs::canonicalize(&path)
+                .unwrap_or_else(|_| path.clone())
+                .to_string_lossy()
+                .into_owned();
+            if !seen_paths.insert(key) {
+                return;
+            }
+            let version = probe_runtime_version(kind, &path).unwrap_or_else(|| "detected".into());
+            found.push(RuntimeRecord {
+                id: Uuid::new_v4(),
+                kind,
+                version,
+                executable_path: path.to_string_lossy().into_owned(),
+                is_default: false,
+            });
+        };
+
         if let Some(path_var) = std::env::var_os("PATH") {
             for (kind, bin) in candidates {
                 for dir in std::env::split_paths(&path_var) {
                     let full = dir.join(bin);
                     if full.is_file() {
-                        found.push(RuntimeRecord {
-                            id: Uuid::new_v4(),
-                            kind,
-                            version: "detected".to_owned(),
-                            executable_path: full.to_string_lossy().into_owned(),
-                            is_default: false,
-                        });
+                        push_if_new(kind, full);
                         break;
                     }
                 }
             }
         }
+
+        // Scan common JDK installation directories on Linux/macOS.
+        for parent in ["/opt", "/usr/lib/jvm"] {
+            let Ok(entries) = std::fs::read_dir(parent) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                if parent == "/opt" && !name.starts_with("jdk") && !name.contains("java") {
+                    continue;
+                }
+                let java_bin = p.join("bin").join("java");
+                if java_bin.is_file() {
+                    push_if_new(RuntimeKind::Java, java_bin);
+                }
+            }
+        }
+
         found
     }
+}
+
+fn probe_runtime_version(kind: RuntimeKind, path: &std::path::Path) -> Option<String> {
+    let flag = match kind {
+        RuntimeKind::Java => "-version",
+        RuntimeKind::Node | RuntimeKind::Python | RuntimeKind::Dotnet => "--version",
+    };
+    let output = std::process::Command::new(path).arg(flag).output().ok()?;
+    let text = if !output.stderr.is_empty() {
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    } else {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    // Extract quoted Java version (e.g. `openjdk version "17.0.14" ...`) when present.
+    if kind == RuntimeKind::Java
+        && let Some(start) = first.find('"')
+        && let Some(end) = first[start + 1..].find('"')
+    {
+        return Some(first[start + 1..start + 1 + end].to_owned());
+    }
+    Some(first.trim_start_matches('v').to_owned())
 }
 
 /// Connection-scoped event subscription tracker.
@@ -660,5 +784,30 @@ mod tests {
         assert_eq!(restored.get_settings(iid)["type"], "mc_fabric");
         assert_eq!(restored.get_settings(iid)["mc_version"], "1.18.2");
         assert_eq!(restored.get_event_rules(iid)[0]["name"], "Notify");
+    }
+
+    #[test]
+    fn runtime_manager_persists_roundtrip() {
+        let mgr = RuntimeManager::new();
+        let j17 = mgr.register(
+            RuntimeKind::Java,
+            "17.0.14".into(),
+            "/opt/jdk-17/bin/java".into(),
+        );
+        let j21 = mgr.register(
+            RuntimeKind::Java,
+            "21.0.5".into(),
+            "/opt/jdk-21/bin/java".into(),
+        );
+        mgr.set_default(RuntimeKind::Java, j21.id).unwrap();
+        let iid = Uuid::new_v4();
+        mgr.set_binding(iid, Some(j17.id)).unwrap();
+        let raw = mgr.export_json();
+
+        let restored = RuntimeManager::new();
+        restored.load_json(&raw);
+        assert_eq!(restored.list(Some(RuntimeKind::Java)).len(), 2);
+        assert_eq!(restored.get_default(RuntimeKind::Java).unwrap().id, j21.id);
+        assert_eq!(restored.get_binding(iid), Some(j17.id));
     }
 }

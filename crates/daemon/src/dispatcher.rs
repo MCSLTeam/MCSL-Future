@@ -162,6 +162,9 @@ impl DaemonState {
         if let Some(raw) = self.store.get_kv("instance_meta") {
             self.instance_meta.load_json(&raw);
         }
+        if let Some(raw) = self.store.get_kv("runtimes") {
+            self.runtimes.load_json(&raw);
+        }
         if let Some(root) = &self.data_root {
             let trust_path = root.join("trust_roots.json");
             if let Ok(raw) = std::fs::read_to_string(&trust_path)
@@ -282,6 +285,256 @@ pub fn spawn_background_tasks(state: Arc<DaemonState>) {
             }
         }
     });
+
+    // Evaluate user-configured console_output event rules in real time.
+    let mut rx_ev_shutdown = state.shutdown_tx.subscribe();
+    let mut rx_events = state.events.subscribe();
+    let ev_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = rx_ev_shutdown.changed() => {
+                    if *rx_ev_shutdown.borrow() {
+                        break;
+                    }
+                }
+                recv = rx_events.recv() => {
+                    match recv {
+                        Ok(ev) => {
+                            if ev.method == EventKind::InstanceLog.as_str() {
+                                let inst_id = match &ev.params.meta {
+                                    mcsl_protocol::event::WireField::Present(v) => v
+                                        .get("instance_id")
+                                        .and_then(Value::as_str)
+                                        .and_then(|s| Uuid::parse_str(s).ok()),
+                                    _ => None,
+                                };
+                                let line = match &ev.params.data {
+                                    mcsl_protocol::event::WireField::Present(v) => {
+                                        v.get("log").and_then(Value::as_str).map(ToOwned::to_owned)
+                                    }
+                                    _ => None,
+                                };
+                                if let (Some(iid), Some(text)) = (inst_id, line) {
+                                    let st = Arc::clone(&ev_state);
+                                    tokio::task::spawn_blocking(move || {
+                                        evaluate_event_rules(&st, iid, "console_output", Some(&text));
+                                    });
+                                }
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn persist_runtimes(state: &DaemonState) {
+    let _ = state
+        .store
+        .set_kv("runtimes", &state.runtimes.export_json());
+}
+
+fn resolve_instance_cwd(state: &DaemonState, instance_id: Uuid) -> Option<PathBuf> {
+    let settings = state.instance_meta.get_settings(instance_id);
+    if let Some(cwd) = settings
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(PathBuf::from(cwd));
+    }
+    state
+        .data_root
+        .as_ref()
+        .map(|root| root.join("instances").join(instance_id.to_string()))
+}
+
+fn start_spec_from_meta(
+    state: &DaemonState,
+    instance_id: Uuid,
+) -> Option<(String, Vec<String>, Option<String>)> {
+    let meta = state.instance_meta.get_settings(instance_id);
+    let obj = meta.as_object()?;
+    let cwd = obj
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            state.data_root.as_ref().map(|r| {
+                r.join("instances")
+                    .join(instance_id.to_string())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        });
+    let program = obj
+        .get("program")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let core_path = obj
+        .get("core_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let jvm_args: Vec<String> = obj
+        .get("jvm_args")
+        .and_then(Value::as_str)
+        .map(|s| s.split_whitespace().map(ToOwned::to_owned).collect())
+        .unwrap_or_default();
+    let run_cmd: Vec<String> = obj
+        .get("run_command")
+        .and_then(Value::as_str)
+        .map(|s| s.split_whitespace().map(ToOwned::to_owned).collect())
+        .unwrap_or_default();
+
+    if !program.is_empty() {
+        if !core_path.is_empty() && run_cmd.is_empty() {
+            let mut args = jvm_args;
+            args.push("-jar".into());
+            args.push(core_path.into());
+            args.push("nogui".into());
+            return Some((program.into(), args, cwd));
+        }
+        let mut args = jvm_args;
+        args.extend(run_cmd);
+        return Some((program.into(), args, cwd));
+    }
+    if !run_cmd.is_empty() {
+        let prog = run_cmd[0].clone();
+        return Some((prog, run_cmd[1..].to_vec(), cwd));
+    }
+    if !core_path.is_empty() && core_path.to_ascii_lowercase().ends_with(".jar") {
+        let mut args = jvm_args;
+        args.push("-jar".into());
+        args.push(core_path.into());
+        args.push("nogui".into());
+        return Some(("java".into(), args, cwd));
+    }
+    if !core_path.is_empty() {
+        return Some((core_path.into(), jvm_args, cwd));
+    }
+    None
+}
+
+fn restart_instance_from_meta(state: &DaemonState, instance_id: Uuid) {
+    let _ = state.processes.stop(instance_id);
+    if let Some((program, args, cwd)) = start_spec_from_meta(state, instance_id)
+        && let Ok(snap) =
+            state
+                .processes
+                .start(instance_id, &program, &args, cwd.as_deref(), now_ms)
+    {
+        if let Some(mut inst) = InstanceRepository::get(state.store.as_ref(), instance_id) {
+            let expected = inst.version;
+            inst.desired_state = DesiredState::Running;
+            inst.observed_state = snap.observed_state;
+            inst.updated_at_ms = now_ms();
+            let _ = InstanceRepository::update_cas(state.store.as_ref(), expected, inst);
+        }
+        state.webhooks.dispatch_event(
+            "instance.started",
+            json!({ "instance_id": snap.instance_id, "pid": snap.pid, "source": "automation" }),
+        );
+    }
+}
+
+fn evaluate_event_rules(state: &DaemonState, instance_id: Uuid, trigger: &str, line: Option<&str>) {
+    let raw = state.instance_meta.get_event_rules(instance_id);
+    let Some(rules) = raw.as_array() else {
+        return;
+    };
+    for rule in rules {
+        if rule.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let rule_trigger = rule.get("trigger").and_then(Value::as_str).unwrap_or("");
+        if rule_trigger != trigger {
+            continue;
+        }
+        let name = rule.get("name").and_then(Value::as_str).unwrap_or("rule");
+        let action = rule.get("action").and_then(Value::as_str).unwrap_or("");
+        let payload = rule.get("payload").and_then(Value::as_str).unwrap_or("");
+
+        if trigger == "console_output" {
+            let keyword = rule
+                .get("keyword")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let Some(text) = line else {
+                continue;
+            };
+            if keyword.is_empty() || !text.to_lowercase().contains(&keyword.to_lowercase()) {
+                continue;
+            }
+        }
+
+        match action {
+            "send_command" => {
+                if !payload.trim().is_empty() {
+                    let _ = state.processes.send_command(instance_id, payload.trim());
+                }
+            }
+            "notify" => {
+                state.webhooks.dispatch_event(
+                    "automation.notify",
+                    json!({
+                        "instance_id": instance_id,
+                        "rule": name,
+                        "trigger": trigger,
+                        "line": line,
+                        "source": "event_rule",
+                    }),
+                );
+            }
+            "backup" => {
+                if let Ok(backup) = state.workflows.create_backup(
+                    instance_id,
+                    format!("rule:{name}"),
+                    state.data_root.as_deref(),
+                ) {
+                    state.webhooks.dispatch_event(
+                        "backup.completed",
+                        json!({ "backup_id": backup.id, "instance_id": instance_id, "source": "event_rule" }),
+                    );
+                }
+            }
+            "stop" if trigger != "instance_stopped" => {
+                let _ = state.processes.stop(instance_id);
+            }
+            "restart" if trigger != "instance_started" => {
+                restart_instance_from_meta(state, instance_id);
+            }
+            _ => {}
+        }
+
+        state.audit.record(
+            now_ms(),
+            "event_rules",
+            format!("event_rule.action.{action}"),
+            Some(instance_id.to_string()),
+            json!({ "name": name, "trigger": trigger }),
+        );
+    }
+}
+
+fn read_latest_log_tail(cwd: &Path, limit: usize) -> Vec<String> {
+    let path = cwd.join("logs").join("latest.log");
+    let Ok(content) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let all: Vec<&str> = content.lines().collect();
+    let cap = limit.max(1);
+    let start = all.len().saturating_sub(cap);
+    all[start..].iter().map(|s| (*s).to_owned()).collect()
 }
 
 fn execute_schedule_action(
@@ -314,6 +567,21 @@ fn execute_schedule_action(
             if let Some(inst_id) = instance_id {
                 let _ = state.processes.halt(inst_id);
             }
+        }
+        "restart" => {
+            if let Some(inst_id) = instance_id {
+                restart_instance_from_meta(state, inst_id);
+            }
+        }
+        "notify" => {
+            state.webhooks.dispatch_event(
+                "automation.notify",
+                json!({
+                    "instance_id": instance_id,
+                    "name": name,
+                    "source": "schedule",
+                }),
+            );
         }
         _ => {}
     }
@@ -723,6 +991,7 @@ fn dispatch_request_inner(
                 }
             };
             let rt = state.runtimes.register(kind, version, exec_path);
+            persist_runtimes(state);
             ok_json(id, json!({ "runtime": rt }))
         }
         "mcsl.runtime.remove" => {
@@ -739,7 +1008,10 @@ fn dispatch_request_inner(
                 }
             };
             match state.runtimes.remove(rid) {
-                Some(rt) => ok_json(id, json!({ "runtime_id": rt.id, "removed": true })),
+                Some(rt) => {
+                    persist_runtimes(state);
+                    ok_json(id, json!({ "runtime_id": rt.id, "removed": true }))
+                }
                 None => error_json(
                     Some(id),
                     error_code::NOT_FOUND,
@@ -811,7 +1083,10 @@ fn dispatch_request_inner(
                 }
             };
             match state.runtimes.set_default(kind, rid) {
-                Ok(rt) => ok_json(id, json!({ "runtime": rt })),
+                Ok(rt) => {
+                    persist_runtimes(state);
+                    ok_json(id, json!({ "runtime": rt }))
+                }
                 Err(msg) => error_json(
                     Some(id),
                     error_code::CONFLICT,
@@ -857,7 +1132,10 @@ fn dispatch_request_inner(
                 .and_then(Value::as_str)
                 .and_then(|s| Uuid::parse_str(s).ok());
             match state.runtimes.set_binding(iid, rid) {
-                Ok(()) => ok_json(id, json!({ "instance_id": iid, "runtime_id": rid })),
+                Ok(()) => {
+                    persist_runtimes(state);
+                    ok_json(id, json!({ "instance_id": iid, "runtime_id": rid }))
+                }
                 Err(msg) => error_json(
                     Some(id),
                     error_code::NOT_FOUND,
@@ -2806,6 +3084,7 @@ fn dispatch_request_inner(
                         "instance.started",
                         json!({ "instance_id": snap.instance_id, "pid": snap.pid }),
                     );
+                    evaluate_event_rules(state, snap.instance_id, "instance_started", None);
                     ok_json(
                         id,
                         json!({
@@ -2858,6 +3137,7 @@ fn dispatch_request_inner(
                         "instance.stopped",
                         json!({ "instance_id": snap.instance_id }),
                     );
+                    evaluate_event_rules(state, snap.instance_id, "instance_stopped", None);
                     ok_json(
                         id,
                         json!({
@@ -2996,11 +3276,17 @@ fn dispatch_request_inner(
                 .and_then(Value::as_u64)
                 .map(|v| v as usize)
                 .unwrap_or(100);
+            let mut lines = state.processes.get_logs(instance_id, limit);
+            if lines.is_empty()
+                && let Some(cwd) = resolve_instance_cwd(state, instance_id)
+            {
+                lines = read_latest_log_tail(&cwd, limit);
+            }
             ok_json(
                 id,
                 json!({
                     "instance_id": instance_id,
-                    "lines": state.processes.get_logs(instance_id, limit),
+                    "lines": lines,
                 }),
             )
         }

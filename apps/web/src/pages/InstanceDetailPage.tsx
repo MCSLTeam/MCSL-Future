@@ -12,6 +12,7 @@ import {
   Maximize2,
   Minimize2,
   MoreVertical,
+  Pencil,
   Play,
   RefreshCw,
   RotateCcw,
@@ -102,6 +103,8 @@ export function InstanceDetailPage() {
   // HeroUI v3 Modal prompt replacing window.prompt
   const [promptMode, setPromptMode] = useState<"folder" | "file" | null>(null);
   const [promptValue, setPromptValue] = useState("");
+  const [renameTarget, setRenameTarget] = useState<DirEntry | null>(null);
+  const [renameValue, setRenameValue] = useState("");
 
   // Backups state
   const [backups, setBackups] = useState<BackupRecord[]>([]);
@@ -149,11 +152,35 @@ export function InstanceDetailPage() {
     termRef.current.scrollToBottom();
   }
 
-  async function loadDir(path = cwd) {
+  const instanceRoot = id ? `instances/${id}` : ".";
+
+  function toFsPath(relPath: string): string {
+    const cleaned = relPath
+      .split("/")
+      .filter((seg) => seg && seg !== "." && seg !== "..")
+      .join("/");
+    if (!cleaned) return instanceRoot;
+    return instanceRoot === "." ? cleaned : `${instanceRoot}/${cleaned}`;
+  }
+
+  async function loadDir(relPath = cwd) {
     if (!client) return;
-    const res = await client.request<{ entries: DirEntry[] }>("mcsl.directory.list", { path });
-    setEntries(res.entries ?? []);
-    setCwd(path);
+    const safeRel = relPath
+      .split("/")
+      .filter((seg) => seg && seg !== "." && seg !== "..")
+      .join("/");
+    const normalized = safeRel || ".";
+    const fsPath = toFsPath(normalized);
+    try {
+      const res = await client.request<{ entries: DirEntry[] }>("mcsl.directory.list", {
+        path: fsPath,
+      });
+      setEntries(res.entries ?? []);
+      setCwd(normalized);
+    } catch {
+      setEntries([]);
+      setCwd(normalized);
+    }
   }
 
   async function loadBackups() {
@@ -359,11 +386,13 @@ export function InstanceDetailPage() {
   }, [consoleFullscreen]);
 
   useEffect(() => {
-    if (tab === "files") void loadDir(cwd);
+    setCwd(".");
+    setEditingPath(null);
+    if (tab === "files") void loadDir(".");
     if (tab === "backups") void loadBackups();
     if (tab === "schedules") void loadSchedules();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, client]);
+  }, [tab, client, id]);
 
   async function handleStart() {
     if (!client || !id) return;
@@ -415,22 +444,26 @@ export function InstanceDetailPage() {
   }
 
   async function handleOpenFile(entry: DirEntry) {
-    const nextPath = cwd === "." ? entry.name : `${cwd}/${entry.name}`;
+    const nextRel = cwd === "." ? entry.name : `${cwd}/${entry.name}`;
     if (entry.is_dir) {
-      await loadDir(nextPath);
+      await loadDir(nextRel);
       return;
     }
     if (!client) return;
-    const res = await client.request<{ content: string }>("mcsl.file.read", { path: nextPath });
+    const res = await client.request<{ content: string }>("mcsl.file.read", {
+      path: toFsPath(nextRel),
+    });
     const content = res.content ?? "";
-    setEditingPath(nextPath);
+    setEditingPath(nextRel);
     setEditingContent(content);
     setEditingOriginal(content);
   }
 
   async function handleReloadFile() {
     if (!client || !editingPath) return;
-    const res = await client.request<{ content: string }>("mcsl.file.read", { path: editingPath });
+    const res = await client.request<{ content: string }>("mcsl.file.read", {
+      path: toFsPath(editingPath),
+    });
     const content = res.content ?? "";
     setEditingContent(content);
     setEditingOriginal(content);
@@ -438,7 +471,10 @@ export function InstanceDetailPage() {
 
   async function handleSaveFile() {
     if (!client || !editingPath) return;
-    await client.request("mcsl.file.write", { path: editingPath, content: editingContent });
+    await client.request("mcsl.file.write", {
+      path: toFsPath(editingPath),
+      content: editingContent,
+    });
     setEditingOriginal(editingContent);
     setSavedNotice(t("action.saved"));
     setTimeout(() => setSavedNotice(null), 1800);
@@ -449,7 +485,8 @@ export function InstanceDetailPage() {
     e.preventDefault();
     if (!client || !promptMode || !promptValue.trim()) return;
     const name = promptValue.trim();
-    const target = cwd === "." ? name : `${cwd}/${name}`;
+    const targetRel = cwd === "." ? name : `${cwd}/${name}`;
+    const target = toFsPath(targetRel);
     if (promptMode === "folder") {
       await client.request("mcsl.directory.create", { path: target });
     } else {
@@ -460,9 +497,26 @@ export function InstanceDetailPage() {
     await loadDir(cwd);
   }
 
+  async function handleSubmitRename(e: React.FormEvent) {
+    e.preventDefault();
+    if (!client || !renameTarget || !renameValue.trim()) return;
+    const nextName = renameValue.trim();
+    if (nextName === renameTarget.name || nextName.includes("/") || nextName === "..") return;
+    const srcRel = cwd === "." ? renameTarget.name : `${cwd}/${renameTarget.name}`;
+    const dstRel = cwd === "." ? nextName : `${cwd}/${nextName}`;
+    const method = renameTarget.is_dir ? "mcsl.directory.rename" : "mcsl.file.rename";
+    await client.request(method, {
+      source: toFsPath(srcRel),
+      destination: toFsPath(dstRel),
+    });
+    setRenameTarget(null);
+    setRenameValue("");
+    await loadDir(cwd);
+  }
+
   async function handleDeleteEntry(entry: DirEntry) {
     if (!client) return;
-    const target = cwd === "." ? entry.name : `${cwd}/${entry.name}`;
+    const target = toFsPath(cwd === "." ? entry.name : `${cwd}/${entry.name}`);
     if (entry.is_dir) {
       await client.request("mcsl.directory.delete", { path: target });
     } else {
@@ -473,7 +527,7 @@ export function InstanceDetailPage() {
 
   async function handleUploadFile(file: File | undefined) {
     if (!client || !file) return;
-    const target = cwd === "." ? file.name : `${cwd}/${file.name}`;
+    const target = toFsPath(cwd === "." ? file.name : `${cwd}/${file.name}`);
     setUploadStatus(`${t("detail.files.uploading")}: 0%`);
     const open = await client.request<{ session_id: string; max_chunk_size: number }>(
       "mcsl.file.upload.open",
@@ -508,7 +562,7 @@ export function InstanceDetailPage() {
 
   async function handleDownloadFile(entry: DirEntry) {
     if (!client) return;
-    const target = cwd === "." ? entry.name : `${cwd}/${entry.name}`;
+    const target = toFsPath(cwd === "." ? entry.name : `${cwd}/${entry.name}`);
     const open = await client.request<{ session_id: string; size: number; max_chunk_size: number }>(
       "mcsl.file.download.open",
       { path: target },
@@ -716,7 +770,7 @@ export function InstanceDetailPage() {
             ) : (
               <Button size="sm" variant="danger" onClick={() => void handleHalt(false)}>
                 <Square className="h-3.5 w-3.5" />
-                {t("action.halt")}
+                {t("action.stop")}
               </Button>
             )}
             <div className="relative">
@@ -996,6 +1050,18 @@ export function InstanceDetailPage() {
                             </td>
                             <td className="whitespace-nowrap px-4 py-2.5 text-right">
                               <div className="inline-flex gap-1">
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  isIconOnly
+                                  onClick={() => {
+                                    setRenameTarget(entry);
+                                    setRenameValue(entry.name);
+                                  }}
+                                  title={t("action.rename")}
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </Button>
                                 {!entry.is_dir && (
                                   <Button
                                     size="sm"
@@ -1113,6 +1179,50 @@ export function InstanceDetailPage() {
                   </Button>
                   <Button type="submit" variant="primary" disabled={!promptValue.trim()}>
                     {t("action.create")}
+                  </Button>
+                </Modal.Footer>
+              </form>
+            </Modal.Dialog>
+          </Modal.Container>
+        </Modal.Backdrop>
+      </Modal>
+
+      {/* HeroUI v3 Modal for Rename File / Folder */}
+      <Modal
+        isOpen={renameTarget !== null}
+        onOpenChange={(open) => !open && setRenameTarget(null)}
+      >
+        <Modal.Backdrop>
+          <Modal.Container>
+            <Modal.Dialog>
+              <form onSubmit={(e) => void handleSubmitRename(e)}>
+                <Modal.Header>
+                  <Modal.Heading>{t("action.rename")}</Modal.Heading>
+                </Modal.Header>
+                <Modal.Body>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">{t("detail.files.prompt_name")}</Label>
+                    <Input
+                      autoFocus
+                      value={renameValue}
+                      onChange={(e) => setRenameValue(e.target.value)}
+                    />
+                  </div>
+                </Modal.Body>
+                <Modal.Footer>
+                  <Button variant="ghost" onClick={() => setRenameTarget(null)}>
+                    {t("action.cancel")}
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    disabled={
+                      !renameValue.trim() ||
+                      renameValue.trim() === renameTarget?.name ||
+                      renameValue.includes("/")
+                    }
+                  >
+                    {t("action.save")}
                   </Button>
                 </Modal.Footer>
               </form>
