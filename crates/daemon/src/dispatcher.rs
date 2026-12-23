@@ -157,6 +157,9 @@ impl DaemonState {
         if let Some(raw) = self.store.get_kv("webhooks") {
             self.webhooks.load_json(&raw);
         }
+        if let Some(raw) = self.store.get_kv("instance_meta") {
+            self.instance_meta.load_json(&raw);
+        }
         if let Some(root) = &self.data_root {
             let trust_path = root.join("trust_roots.json");
             if let Ok(raw) = std::fs::read_to_string(&trust_path)
@@ -876,6 +879,9 @@ fn dispatch_request_inner(
             };
             let settings = params.get("settings").cloned().unwrap_or_else(|| json!({}));
             let saved = state.instance_meta.set_settings(iid, settings);
+            let _ = state
+                .store
+                .set_kv("instance_meta", &state.instance_meta.export_json());
             ok_json(id, json!({ "instance_id": iid, "settings": saved }))
         }
         "mcsl.instance.event-rules.get" => {
@@ -911,6 +917,9 @@ fn dispatch_request_inner(
             };
             let rules = params.get("rules").cloned().unwrap_or_else(|| json!([]));
             let saved = state.instance_meta.set_event_rules(iid, rules);
+            let _ = state
+                .store
+                .set_kv("instance_meta", &state.instance_meta.export_json());
             ok_json(id, json!({ "instance_id": iid, "rules": saved }))
         }
         "mcsl.instance.report.list" => {

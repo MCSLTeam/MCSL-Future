@@ -28,10 +28,28 @@ import {
 import { getInstanceProvider } from "../providers/instanceProviders.ts";
 import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
+import {
+  buildInstanceStartPayload,
+  type InstanceSettingsMeta,
+} from "../utils/instanceStart.ts";
 
-interface InstanceMeta {
-  type?: string;
-  mc_version?: string | null;
+function observedLabel(state: string, isZh: boolean, logOnlyLabel: string): string {
+  switch (state) {
+    case "running":
+      return isZh ? "运行中" : "Running";
+    case "starting":
+      return isZh ? "启动中" : "Starting";
+    case "stopping":
+      return isZh ? "停止中" : "Stopping";
+    case "stopped":
+      return isZh ? "已停止" : "Stopped";
+    case "crashed":
+      return isZh ? "已崩溃" : "Crashed";
+    case "orphaned_log_only":
+      return logOnlyLabel;
+    default:
+      return state;
+  }
 }
 
 function observedTone(state: string) {
@@ -67,7 +85,7 @@ export function InstancesPage() {
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [metaMap, setMetaMap] = useState<Record<string, InstanceMeta>>({});
+  const [metaMap, setMetaMap] = useState<Record<string, InstanceSettingsMeta>>({});
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -79,7 +97,7 @@ export function InstancesPage() {
     void Promise.all(
       instances.map(async (inst) => {
         try {
-          const res = await client.request<{ settings?: InstanceMeta }>(
+          const res = await client.request<{ settings?: InstanceSettingsMeta }>(
             "mcsl.instance.settings.get",
             { instance_id: inst.id },
           );
@@ -91,7 +109,7 @@ export function InstancesPage() {
       }),
     ).then((pairs) => {
       if (cancelled) return;
-      const next: Record<string, InstanceMeta> = {};
+      const next: Record<string, InstanceSettingsMeta> = {};
       for (const p of pairs) {
         if (p) next[p[0]] = p[1];
       }
@@ -116,10 +134,10 @@ export function InstancesPage() {
   async function handleStart(id: string) {
     if (!client) return;
     setOpenMenuId(null);
-    const meta = metaMap[id] as { core_path?: string; run_command?: string } | undefined;
+    const payload = buildInstanceStartPayload(metaMap[id]);
     await client.request("mcsl.instance.start", {
       instance_id: id,
-      program: meta?.run_command || meta?.core_path || "cat",
+      ...payload,
     }).catch(() => {});
     await refreshInstances();
   }
@@ -366,22 +384,24 @@ export function InstancesPage() {
                       </Link>
                     </div>
                     <Badge tone={observedTone(inst.observed_state)}>
-                      {inst.observed_state === "orphaned_log_only"
-                        ? t("status.log_only")
-                        : inst.observed_state}
+                      {observedLabel(inst.observed_state, isZh, t("status.log_only"))}
                     </Badge>
                   </div>
 
-                  {/* WPF InstanceCardModel metadata: Type, Version, Desired, Health */}
+                  {/* Single authoritative state badge above; metadata shows only type & version */}
                   <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
                     <div className="text-[var(--muted)]">{isZh ? "实例类型" : "Type"}</div>
                     <div className="truncate text-right font-medium">{typeText}</div>
                     <div className="text-[var(--muted)]">{isZh ? "版本" : "Version"}</div>
                     <div className="truncate text-right font-mono">{meta?.mc_version ?? "-"}</div>
-                    <div className="text-[var(--muted)]">{t("instances.desired")}</div>
-                    <div className="text-right font-medium">{inst.desired_state}</div>
-                    <div className="text-[var(--muted)]">{t("instances.health")}</div>
-                    <div className="text-right font-medium">{inst.health_state}</div>
+                    {inst.desired_state !== inst.observed_state && (
+                      <>
+                        <div className="text-[var(--muted)]">{isZh ? "目标状态" : "Target"}</div>
+                        <div className="text-right font-medium">
+                          {observedLabel(inst.desired_state, isZh, t("status.log_only"))}
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   <div className="mt-auto flex items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
@@ -401,42 +421,43 @@ export function InstancesPage() {
                       </Button>
                       {openMenuId === inst.id && (
                         <div className="absolute right-0 bottom-10 z-30 min-w-36 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-lg">
-                          <button
-                            type="button"
-                            disabled={isRunning}
-                            onClick={() => void handleStart(inst.id)}
-                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--default)] disabled:opacity-40"
-                          >
-                            <Play className="h-3.5 w-3.5" />
-                            {isZh ? "启动" : "Start"}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!isRunning}
-                            onClick={() => void handleHalt(inst.id, false)}
-                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--default)] disabled:opacity-40"
-                          >
-                            <Square className="h-3.5 w-3.5" />
-                            {t("action.halt")}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!isRunning}
-                            onClick={() => void handleRestart(inst.id)}
-                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--default)] disabled:opacity-40"
-                          >
-                            <RotateCw className="h-3.5 w-3.5" />
-                            {isZh ? "重启" : "Restart"}
-                          </button>
-                          <div className="my-1 border-t border-[var(--border)]" />
-                          <button
-                            type="button"
-                            onClick={() => void handleHalt(inst.id, true)}
-                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-amber-500 hover:bg-amber-500/10"
-                          >
-                            <Skull className="h-3.5 w-3.5" />
-                            {isZh ? "强制结束" : "Kill"}
-                          </button>
+                          {!isRunning ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleStart(inst.id)}
+                              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--default)]"
+                            >
+                              <Play className="h-3.5 w-3.5" />
+                              {isZh ? "启动" : "Start"}
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleHalt(inst.id, false)}
+                                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--default)]"
+                              >
+                                <Square className="h-3.5 w-3.5" />
+                                {t("action.halt")}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleRestart(inst.id)}
+                                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--default)]"
+                              >
+                                <RotateCw className="h-3.5 w-3.5" />
+                                {isZh ? "重启" : "Restart"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleHalt(inst.id, true)}
+                                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-amber-500 hover:bg-amber-500/10"
+                              >
+                                <Skull className="h-3.5 w-3.5" />
+                                {isZh ? "强制结束" : "Kill"}
+                              </button>
+                            </>
+                          )}
                           <div className="my-1 border-t border-[var(--border)]" />
                           <button
                             type="button"

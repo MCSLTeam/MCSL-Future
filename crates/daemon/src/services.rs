@@ -445,6 +445,54 @@ impl InstanceMetaStore {
             .insert(instance_id, value.clone());
         value
     }
+
+    /// Serialize all per-instance settings and event rules for SQLite KV persistence.
+    pub fn export_json(&self) -> String {
+        let settings = self
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let event_rules = self
+            .event_rules
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        serde_json::to_string(&json!({
+            "settings": settings,
+            "event_rules": event_rules,
+        }))
+        .unwrap_or_else(|_| "{}".into())
+    }
+
+    /// Restore previously persisted settings and event rules from JSON.
+    pub fn load_json(&self, raw: &str) {
+        let Ok(doc) = serde_json::from_str::<Value>(raw) else {
+            return;
+        };
+        if let Some(map) = doc.get("settings").and_then(Value::as_object) {
+            let mut guard = self
+                .settings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (k, v) in map {
+                if let Ok(id) = Uuid::parse_str(k) {
+                    guard.insert(id, v.clone());
+                }
+            }
+        }
+        if let Some(map) = doc.get("event_rules").and_then(Value::as_object) {
+            let mut guard = self
+                .event_rules
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (k, v) in map {
+                if let Ok(id) = Uuid::parse_str(k) {
+                    guard.insert(id, v.clone());
+                }
+            }
+        }
+    }
 }
 
 /// Manages declarative providers, frontend extensions, and plugin registry entries.
@@ -597,5 +645,20 @@ mod tests {
         });
         assert_eq!(hooks.list().len(), 1);
         assert!(hooks.delete(w.id).is_some());
+    }
+
+    #[test]
+    fn instance_meta_persists_roundtrip() {
+        let meta = InstanceMetaStore::new();
+        let iid = Uuid::new_v4();
+        meta.set_settings(iid, json!({ "type": "mc_fabric", "mc_version": "1.18.2" }));
+        meta.set_event_rules(iid, json!([{ "name": "Notify" }]));
+        let raw = meta.export_json();
+
+        let restored = InstanceMetaStore::new();
+        restored.load_json(&raw);
+        assert_eq!(restored.get_settings(iid)["type"], "mc_fabric");
+        assert_eq!(restored.get_settings(iid)["mc_version"], "1.18.2");
+        assert_eq!(restored.get_event_rules(iid)[0]["name"], "Notify");
     }
 }

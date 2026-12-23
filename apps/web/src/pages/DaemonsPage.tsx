@@ -60,7 +60,7 @@ function UsageBar({ label, pct, text }: { label: string; pct: number; text: stri
   const barColor =
     clamped >= 90 ? "bg-rose-500" : clamped >= 70 ? "bg-amber-500" : "bg-[#22E8B5]";
   return (
-    <div className="grid grid-cols-[56px_1fr_auto] items-center gap-2 text-xs">
+    <div className="grid grid-cols-[58px_1fr_auto] items-center gap-2 text-xs">
       <span className="text-[var(--muted)]">{label}</span>
       <div className="h-1.5 overflow-hidden rounded-full bg-[var(--default)]">
         <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${clamped}%` }} />
@@ -311,19 +311,6 @@ export function DaemonsPage() {
           <CheckSquare className="h-3.5 w-3.5" />
           {isZh ? "批量管理" : "Batch"}
         </Button>
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={connState !== "connected"}
-          onClick={() => {
-            setIssuedToken(null);
-            setIssueError(null);
-            setTokenModalOpen(true);
-          }}
-        >
-          <KeyRound className="h-3.5 w-3.5" />
-          {isZh ? "签发令牌" : "Issue Token"}
-        </Button>
         {activeNodeId && (
           <Button size="sm" onClick={() => void connectNode(activeNodeId)}>
             <RefreshCw className="h-3.5 w-3.5" />
@@ -414,8 +401,8 @@ export function DaemonsPage() {
                     </span>
                   </div>
 
-                  {/* Live Resource Bars (CPU / Memory / Drive) matching WPF */}
-                  <div className="space-y-1.5 rounded-xl bg-[var(--background)]/60 p-3">
+                  {/* Live Resource Bars (CPU / Memory / Drive) matching WPF DaemonCardModel */}
+                  <div className="space-y-1.5 pt-1">
                     <UsageBar
                       label="CPU"
                       pct={info?.cpuPct ?? 0}
@@ -437,9 +424,9 @@ export function DaemonsPage() {
                     <p className="text-xs text-rose-500">{nodeConn.connError}</p>
                   )}
 
-                  {/* Footer Actions + More Menu */}
-                  <div className="mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
-                    {isConnected && !isActive && (
+                  {/* Footer Actions + More Menu (tucked matching WPF) */}
+                  <div className="mt-auto flex flex-wrap items-center justify-end gap-2 pt-1">
+                    {nodes.length > 1 && isConnected && !isActive && (
                       <Button size="sm" variant="ghost" onClick={() => setActiveNode(node.id)}>
                         {t("daemons.set_active")}
                       </Button>
@@ -454,14 +441,15 @@ export function DaemonsPage() {
                       <div className="relative">
                         <Button
                           size="sm"
-                          variant="secondary"
+                          variant="ghost"
                           isIconOnly
+                          title={isZh ? "更多" : "More"}
                           onClick={() => setOpenMenuId(openMenuId === node.id ? null : node.id)}
                         >
                           <MoreVertical className="h-4 w-4" />
                         </Button>
                         {openMenuId === node.id && (
-                          <div className="absolute right-0 bottom-10 z-30 min-w-36 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-lg">
+                          <div className="absolute right-0 bottom-10 z-30 min-w-40 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-lg">
                             <button
                               type="button"
                               onClick={() => openEditModal(node)}
@@ -470,6 +458,22 @@ export function DaemonsPage() {
                               <Edit2 className="h-3.5 w-3.5" />
                               {isZh ? "编辑节点" : "Edit"}
                             </button>
+                            <button
+                              type="button"
+                              disabled={!isConnected}
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                setActiveNode(node.id);
+                                setIssuedToken(null);
+                                setIssueError(null);
+                                setTokenModalOpen(true);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--default)] disabled:opacity-40"
+                            >
+                              <KeyRound className="h-3.5 w-3.5" />
+                              {isZh ? "签发令牌" : "Issue Token"}
+                            </button>
+                            <div className="my-1 border-t border-[var(--border)]" />
                             <button
                               type="button"
                               onClick={() => {

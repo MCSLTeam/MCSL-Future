@@ -1,4 +1,11 @@
-export type TabId = "console" | "files" | "backups" | "schedules" | "settings" | "rules" | "report";
+export type TabId =
+  | "board"
+  | "console"
+  | "files"
+  | "backups"
+  | "schedules"
+  | "rules"
+  | "settings";
 
 export interface BackupRecord {
   id: string;

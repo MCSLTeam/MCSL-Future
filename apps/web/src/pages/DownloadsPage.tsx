@@ -18,6 +18,7 @@ import {
   Input,
   Label,
   ListBox,
+  Modal,
   Select,
 } from "@mcslteam/mcsl-ui-kit";
 
@@ -63,6 +64,7 @@ export function DownloadsPage() {
 
   // Live download queue
   const [tasks, setTasks] = useState<DownloadTask[]>([]);
+  const [customModalOpen, setCustomModalOpen] = useState(false);
   const [url, setUrl] = useState("");
   const [dest, setDest] = useState("downloads/server.jar");
   const [queueNotice, setQueueNotice] = useState<string | null>(null);
@@ -183,6 +185,7 @@ export function DownloadsPage() {
       destination: dest.trim() || "downloads/artifact.bin",
     });
     setUrl("");
+    setCustomModalOpen(false);
     setQueueNotice(isZh ? "已加入自定义下载队列。" : "Custom download queued.");
     await refreshTasks();
   }
@@ -234,6 +237,15 @@ export function DownloadsPage() {
               placeholder={isZh ? "搜索核心..." : "Search cores..."}
             />
           </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={connState !== "connected"}
+            onClick={() => setCustomModalOpen(true)}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {isZh ? "自定义下载" : "Custom Download"}
+          </Button>
           <Button
             size="sm"
             onClick={() => {
@@ -416,34 +428,51 @@ export function DownloadsPage() {
         </motion.div>
       </div>
 
-      {/* Custom URL Download Bar */}
-      <form onSubmit={(e) => void handleQueueCustomUrl(e)}>
-        <Card className="grid grid-cols-1 gap-3 p-5 md:grid-cols-12 md:items-end">
-          <div className="space-y-1.5 md:col-span-6">
-            <Label className="text-xs font-medium">{t("downloads.queue.url")}</Label>
-            <Input
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://example.com/server.jar"
-            />
-          </div>
-          <div className="space-y-1.5 md:col-span-4">
-            <Label className="text-xs font-medium">{t("downloads.queue.dest")}</Label>
-            <Input value={dest} onChange={(e) => setDest(e.target.value)} />
-          </div>
-          <div className="md:col-span-2">
-            <Button
-              type="submit"
-              variant="primary"
-              className="w-full"
-              disabled={connState !== "connected" || !url.trim()}
-            >
-              <Plus className="h-4 w-4" />
-              {t("downloads.queue.create")}
-            </Button>
-          </div>
-        </Card>
-      </form>
+      {/* Custom URL Download Modal (opened via toolbar button) */}
+      <Modal isOpen={customModalOpen} onOpenChange={setCustomModalOpen}>
+        <Modal.Backdrop>
+          <Modal.Container>
+            <Modal.Dialog>
+              <form onSubmit={(e) => void handleQueueCustomUrl(e)}>
+                <Modal.Header>
+                  <Modal.Heading>
+                    {isZh ? "自定义链接下载" : "Custom URL Download"}
+                  </Modal.Heading>
+                </Modal.Header>
+                <Modal.Body className="space-y-3">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">{t("downloads.queue.url")}</Label>
+                    <Input
+                      autoFocus
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                      placeholder="https://example.com/server.jar"
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium">{t("downloads.queue.dest")}</Label>
+                    <Input value={dest} onChange={(e) => setDest(e.target.value)} required />
+                  </div>
+                </Modal.Body>
+                <Modal.Footer>
+                  <Button type="button" variant="ghost" onClick={() => setCustomModalOpen(false)}>
+                    {t("action.cancel")}
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    disabled={connState !== "connected" || !url.trim()}
+                  >
+                    <Plus className="h-4 w-4" />
+                    {t("downloads.queue.create")}
+                  </Button>
+                </Modal.Footer>
+              </form>
+            </Modal.Dialog>
+          </Modal.Container>
+        </Modal.Backdrop>
+      </Modal>
 
       {/* Download Queue */}
       <Card className="space-y-3 p-5">

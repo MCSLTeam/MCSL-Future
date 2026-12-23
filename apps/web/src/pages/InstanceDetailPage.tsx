@@ -9,11 +9,15 @@ import {
   Download,
   FilePlus,
   FolderPlus,
+  Maximize2,
+  Minimize2,
+  MoreVertical,
   Play,
   RefreshCw,
   RotateCcw,
-  Save,
+  RotateCw,
   Send,
+  Skull,
   Square,
   Trash2,
   Upload,
@@ -33,14 +37,19 @@ import {
 
 const CodeEditor = lazy(() => import("../components/CodeEditor.tsx"));
 
-import type { DirEntry, ProcessSnapshot } from "../api/types.ts";
+import type { DirEntry, MonitoringSnapshot, ProcessSnapshot } from "../api/types.ts";
 import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
+import {
+  buildInstanceStartPayload,
+  type InstanceSettingsMeta,
+} from "../utils/instanceStart.ts";
 
 import { BackupsTab } from "./instance-detail/BackupsTab.tsx";
+import { BoardTab } from "./instance-detail/BoardTab.tsx";
 import { EventRulesTab, type EventRuleItem } from "./instance-detail/EventRulesTab.tsx";
-import { JsonEditorTab, ReportTab } from "./instance-detail/MetadataTabs.tsx";
 import { SchedulesTab } from "./instance-detail/SchedulesTab.tsx";
+import { SettingsTab } from "./instance-detail/SettingsTab.tsx";
 import type {
   BackupRecord,
   RestorePlan,
@@ -48,16 +57,38 @@ import type {
   TabId,
 } from "./instance-detail/types.ts";
 
+function statusLabel(state: string, isZh: boolean, logOnlyLabel: string, isLogOnly: boolean): string {
+  if (isLogOnly) return logOnlyLabel;
+  switch (state) {
+    case "running":
+      return isZh ? "运行中" : "Running";
+    case "starting":
+      return isZh ? "启动中" : "Starting";
+    case "stopping":
+      return isZh ? "停止中" : "Stopping";
+    case "stopped":
+      return isZh ? "已停止" : "Stopped";
+    case "crashed":
+      return isZh ? "已崩溃" : "Crashed";
+    default:
+      return state;
+  }
+}
+
 export function InstanceDetailPage() {
   const { id = "" } = useParams();
-  const { t } = useUiStore();
-  const { client, instances, refreshInstances } = useMfpStore();
+  const { t, locale } = useUiStore();
+  const isZh = locale === "zh-CN";
+  const { client, instances, nodes, activeNodeId, refreshInstances } = useMfpStore();
   const instance = instances.find((i) => i.id === id);
+  const activeNode = nodes.find((n) => n.id === activeNodeId);
 
-  const [tab, setTab] = useState<TabId>("console");
+  const [tab, setTab] = useState<TabId>("board");
   const [proc, setProc] = useState<ProcessSnapshot | null>(null);
-  const [program, setProgram] = useState("cat");
-  const [argsText, setArgsText] = useState("");
+  const [mon, setMon] = useState<MonitoringSnapshot | null>(null);
+  const [settingsMeta, setSettingsMeta] = useState<InstanceSettingsMeta>({});
+  const [powerMenuOpen, setPowerMenuOpen] = useState(false);
+  const [consoleFullscreen, setConsoleFullscreen] = useState(false);
   const [command, setCommand] = useState("");
 
   // Files state
@@ -144,7 +175,12 @@ export function InstanceDetailPage() {
     const s = await client.request<{ settings: unknown }>("mcsl.instance.settings.get", {
       instance_id: id,
     });
-    setSettingsJson(JSON.stringify(s.settings ?? {}, null, 2));
+    const parsedSettings =
+      s.settings && typeof s.settings === "object"
+        ? (s.settings as InstanceSettingsMeta)
+        : {};
+    setSettingsMeta(parsedSettings);
+    setSettingsJson(JSON.stringify(parsedSettings, null, 2));
     const r = await client.request<{ rules: unknown }>("mcsl.instance.event-rules.get", {
       instance_id: id,
     });
@@ -168,6 +204,22 @@ export function InstanceDetailPage() {
   useEffect(() => {
     void loadProcess();
     void loadMeta();
+    if (!client) return;
+    let cancelled = false;
+    const pollMon = async () => {
+      try {
+        const snap = await client.request<MonitoringSnapshot>("mcsl.monitoring.current.get", {});
+        if (!cancelled) setMon(snap);
+      } catch {
+        // ignore transient errors
+      }
+    };
+    void pollMon();
+    const timer = window.setInterval(() => void pollMon(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, id]);
 
@@ -242,6 +294,13 @@ export function InstanceDetailPage() {
   }, [tab, client, id]);
 
   useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [consoleFullscreen]);
+
+  useEffect(() => {
     if (tab === "files") void loadDir(cwd);
     if (tab === "backups") void loadBackups();
     if (tab === "schedules") void loadSchedules();
@@ -250,17 +309,27 @@ export function InstanceDetailPage() {
 
   async function handleStart() {
     if (!client || !id) return;
-    const args = argsText.trim() ? argsText.trim().split(/\s+/) : [];
-    await client.request("mcsl.instance.start", { instance_id: id, program, args });
+    setPowerMenuOpen(false);
+    const payload = buildInstanceStartPayload(settingsMeta);
+    await client.request("mcsl.instance.start", {
+      instance_id: id,
+      ...payload,
+    });
     await loadProcess();
     await refreshInstances();
   }
 
-  async function handleHalt() {
+  async function handleHalt(force = false) {
     if (!client || !id) return;
-    await client.request("mcsl.instance.halt", { instance_id: id });
+    setPowerMenuOpen(false);
+    await client.request("mcsl.instance.halt", { instance_id: id, force });
     await loadProcess();
     await refreshInstances();
+  }
+
+  async function handleRestart() {
+    await handleHalt(false);
+    await handleStart();
   }
 
   async function handleSendCommand(e: React.FormEvent) {
@@ -503,14 +572,22 @@ export function InstanceDetailPage() {
     await loadSchedules();
   }
 
-  async function handleSaveSettings() {
+  async function handleSaveSettingsMeta(nextMeta: InstanceSettingsMeta) {
     if (!client || !id) return;
     await client.request("mcsl.instance.settings.update", {
       instance_id: id,
-      settings: JSON.parse(settingsJson),
+      settings: nextMeta,
     });
+    setSettingsMeta(nextMeta);
+    setSettingsJson(JSON.stringify(nextMeta, null, 2));
     setSavedNotice(t("action.saved"));
     setTimeout(() => setSavedNotice(null), 1800);
+  }
+
+  async function handleSaveSettingsRaw(raw: string) {
+    if (!client || !id) return;
+    const parsed = JSON.parse(raw) as InstanceSettingsMeta;
+    await handleSaveSettingsMeta(parsed);
   }
 
   async function handleSaveRules(nextRules: EventRuleItem[]) {
@@ -525,7 +602,18 @@ export function InstanceDetailPage() {
   }
 
   const isLogOnly = proc?.log_only_after_restart === true;
+  const isRunning = proc?.observed_state === "running" || proc?.observed_state === "starting";
   const canSendCommand = proc?.console_attachable === true && !isLogOnly;
+
+  const tabs: Array<[TabId, string]> = [
+    ["board", isZh ? "概览" : "Board"],
+    ["console", t("detail.tab.console")],
+    ["files", t("detail.tab.files")],
+    ["backups", t("detail.tab.backups")],
+    ["schedules", t("detail.tab.schedules")],
+    ["rules", isZh ? "事件触发" : "Event Triggers"],
+    ["settings", t("detail.tab.settings")],
+  ];
 
   return (
     <section className="space-y-5">
@@ -538,46 +626,85 @@ export function InstanceDetailPage() {
         </Link>
       </div>
 
+      {/* Single authoritative state badge + single contextual action + tucked power menu */}
       <PageHeader
         title={instance?.name ?? id}
         actions={
           <>
             {proc && (
-              <Badge tone={isLogOnly ? "warning" : proc.console_attachable ? "success" : "neutral"}>
-                {isLogOnly ? t("status.log_only") : proc.observed_state}
+              <Badge tone={isLogOnly ? "warning" : isRunning ? "success" : "neutral"}>
+                {statusLabel(proc.observed_state, isZh, t("status.log_only"), isLogOnly)}
               </Badge>
             )}
-            <Button size="sm" variant="primary" onClick={() => void handleStart()}>
-              <Play className="h-3.5 w-3.5" />
-              {t("action.start")}
-            </Button>
-            <Button size="sm" variant="danger" onClick={() => void handleHalt()}>
-              <Square className="h-3.5 w-3.5" />
-              {t("action.halt")}
-            </Button>
+            {!isRunning ? (
+              <Button size="sm" variant="primary" onClick={() => void handleStart()}>
+                <Play className="h-3.5 w-3.5" />
+                {t("action.start")}
+              </Button>
+            ) : (
+              <Button size="sm" variant="danger" onClick={() => void handleHalt(false)}>
+                <Square className="h-3.5 w-3.5" />
+                {t("action.halt")}
+              </Button>
+            )}
+            <div className="relative">
+              <Button
+                size="sm"
+                variant="secondary"
+                isIconOnly
+                title={isZh ? "更多操作" : "More"}
+                onClick={() => setPowerMenuOpen((v) => !v)}
+              >
+                <MoreVertical className="h-4 w-4" />
+              </Button>
+              {powerMenuOpen && (
+                <div className="absolute right-0 top-10 z-30 min-w-36 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-lg">
+                  {isRunning ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleRestart()}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--default)]"
+                      >
+                        <RotateCw className="h-3.5 w-3.5" />
+                        {isZh ? "重启" : "Restart"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleHalt(true)}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-amber-500 hover:bg-amber-500/10"
+                      >
+                        <Skull className="h-3.5 w-3.5" />
+                        {isZh ? "强制结束" : "Kill"}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleStart()}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--default)]"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {t("action.start")}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </>
         }
       />
 
+      {/* WPF InstanceConsole/Window.xaml top navigation tabs */}
       <div className="flex flex-wrap gap-2 border-b border-[var(--border)] pb-2">
-        {(
-          [
-            ["console", "detail.tab.console"],
-            ["files", "detail.tab.files"],
-            ["backups", "detail.tab.backups"],
-            ["schedules", "detail.tab.schedules"],
-            ["settings", "detail.tab.settings"],
-            ["rules", "detail.tab.rules"],
-            ["report", "detail.tab.report"],
-          ] as const
-        ).map(([tabId, labelKey]) => (
+        {tabs.map(([tabId, label]) => (
           <Button
             key={tabId}
             size="sm"
             variant={tab === tabId ? "primary" : "ghost"}
             onClick={() => setTab(tabId)}
           >
-            {t(labelKey)}
+            {label}
           </Button>
         ))}
       </div>
@@ -588,31 +715,71 @@ export function InstanceDetailPage() {
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
       >
+        {tab === "board" && (
+          <BoardTab
+            nodeName={activeNode?.name}
+            endpointUrl={activeNode?.endpointUrl}
+            proc={proc}
+            mon={mon}
+            meta={settingsMeta}
+            version={instance?.version ?? "-"}
+          />
+        )}
+
         {tab === "console" && (
-          <div className="space-y-4">
+          <div
+            className={
+              consoleFullscreen
+                ? "fixed inset-0 z-50 flex flex-col gap-3 bg-[var(--background)] p-4"
+                : "space-y-3"
+            }
+          >
             {isLogOnly && (
               <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
                 {t("detail.console.log_only_warning")}
               </div>
             )}
 
-            <Card className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label className="text-xs font-medium text-[var(--muted)]">
-                  {t("detail.console.program_label")}
-                </Label>
-                <Input value={program} onChange={(e) => setProgram(e.target.value)} />
+            {/* WPF CommandPage clean console toolbar (no Executable/Args clutter) */}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-[var(--muted)]">
+                {settingsMeta.core_path
+                  ? `${settingsMeta.core_path}${settingsMeta.mc_version ? ` · ${settingsMeta.mc_version}` : ""}`
+                  : isZh
+                    ? "实时控制台"
+                    : "Live Console"}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void loadLogs()}
+                  title={t("action.refresh")}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setConsoleFullscreen((v) => !v)}
+                  title={consoleFullscreen ? (isZh ? "退出全屏" : "Exit Fullscreen") : (isZh ? "全屏" : "Fullscreen")}
+                >
+                  {consoleFullscreen ? (
+                    <Minimize2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  )}
+                </Button>
               </div>
-              <div className="space-y-1">
-                <Label className="text-xs font-medium text-[var(--muted)]">
-                  {t("detail.console.args_label")}
-                </Label>
-                <Input value={argsText} onChange={(e) => setArgsText(e.target.value)} />
-              </div>
-            </Card>
+            </div>
 
-            <Card className="overflow-hidden bg-neutral-950 p-2">
-              <div ref={termContainerRef} className="h-[340px] w-full" />
+            <Card
+              className={`overflow-hidden bg-neutral-950 p-2 ${consoleFullscreen ? "flex-1" : ""}`}
+            >
+              <div
+                ref={termContainerRef}
+                className={consoleFullscreen ? "h-full w-full" : "h-[460px] w-full"}
+              />
             </Card>
 
             <form onSubmit={(e) => void handleSendCommand(e)} className="flex gap-2">
@@ -629,9 +796,6 @@ export function InstanceDetailPage() {
               <Button type="submit" variant="primary" disabled={!canSendCommand || !command.trim()}>
                 <Send className="h-4 w-4" />
                 {t("action.send")}
-              </Button>
-              <Button type="button" onClick={() => void loadLogs()}>
-                <RefreshCw className="h-4 w-4" />
               </Button>
             </form>
           </div>
@@ -826,13 +990,13 @@ export function InstanceDetailPage() {
         )}
 
         {tab === "settings" && (
-          <JsonEditorTab
+          <SettingsTab
             t={t}
-            labelKey="detail.settings.json_label"
-            value={settingsJson}
+            meta={settingsMeta}
+            rawJson={settingsJson}
             savedNotice={savedNotice}
-            onChange={setSettingsJson}
-            onSave={() => void handleSaveSettings()}
+            onSaveMeta={(next) => void handleSaveSettingsMeta(next)}
+            onSaveRawJson={(raw) => void handleSaveSettingsRaw(raw)}
           />
         )}
 
@@ -843,15 +1007,6 @@ export function InstanceDetailPage() {
             savedNotice={savedNotice}
             onChange={setEventRules}
             onSave={(next) => void handleSaveRules(next)}
-          />
-        )}
-
-        {tab === "report" && (
-          <ReportTab
-            t={t}
-            consoleAttachable={Boolean(proc?.console_attachable)}
-            isLogOnly={isLogOnly}
-            version={instance?.version ?? "-"}
           />
         )}
       </motion.div>
