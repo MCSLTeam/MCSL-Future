@@ -166,6 +166,17 @@ export const useMfpStore = create<MfpState>((set, get) => {
         const data = (await res.json()) as { nodes?: ServerNodeDto[] };
         const serverNodes = (data.nodes ?? []).map(mapServerNode);
         set({ nodes: serverNodes, managedByServer: true, nodesError: null });
+
+        // Auto-connect to the local daemon (or first registered node) via /proxy/{id}/api/v2.
+        const currentActive = get().activeNodeId;
+        const currentState = currentActive ? get().connections[currentActive]?.connState : undefined;
+        const stillValid = currentActive && serverNodes.some((n) => n.id === currentActive);
+        if (serverNodes.length > 0 && (!stillValid || currentState !== "connected")) {
+          const preferred = serverNodes.find((n) => n.name === "local") ?? serverNodes[0];
+          if (preferred && get().connections[preferred.id]?.connState !== "connecting") {
+            void get().connectNode(preferred.id);
+          }
+        }
       } catch {
         set({ managedByServer: false });
       }

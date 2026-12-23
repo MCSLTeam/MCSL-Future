@@ -252,6 +252,13 @@ async fn main() -> anyhow::Result<()> {
     let client_state: Option<Arc<ClientState>> = if run_client {
         let registry = Arc::new(NodeRegistry::open(abs_data_dir.join("nodes.json"))?);
         let auth = Arc::new(ClientAuth::open(&abs_data_dir, !cli.no_auth)?);
+        if let Some((username, password)) = auth.ensure_default_admin()? {
+            println!("============================================================");
+            println!("  Initial Super-Admin Account Created (first run only)");
+            println!("  Username : {username}");
+            println!("  Password : {password}");
+            println!("============================================================");
+        }
         let vault = Arc::new(CredentialVault::open(&abs_data_dir)?);
         let state = Arc::new(ClientState::with_components(registry, auth, vault));
 

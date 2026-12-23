@@ -137,6 +137,16 @@ fn load_or_create_jwt_secret(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(secret)
 }
 
+fn generate_random_password(len: usize) -> String {
+    const CHARSET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+    let mut bytes = vec![0u8; len];
+    OsRng.fill_bytes(&mut bytes);
+    bytes
+        .into_iter()
+        .map(|b| CHARSET[(b as usize) % CHARSET.len()] as char)
+        .collect()
+}
+
 fn validate_username(username: &str) -> Result<String, AuthError> {
     let trimmed = username.trim();
     if trimmed.len() < 3
@@ -277,6 +287,20 @@ impl ClientAuth {
         }
         let token = self.issue_jwt(&record)?;
         Ok((UserView::from(&record), token))
+    }
+
+    /// Automatically create a default `admin` super-admin with a random password if auth is
+    /// enabled and no users exist yet. Returns `Some((username, password))` only on first boot.
+    pub fn ensure_default_admin(&self) -> Result<Option<(String, String)>, AuthError> {
+        if !self.require_auth || self.has_users() {
+            return Ok(None);
+        }
+        let password = generate_random_password(20);
+        match self.setup_admin("admin", &password) {
+            Ok((user, _)) => Ok(Some((user.username, password))),
+            Err(AuthError::AlreadyInitialized) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     /// Verify credentials and issue a signed HS256 JWT.
@@ -460,6 +484,20 @@ mod tests {
         reopened.delete_user(viewer_id).unwrap();
         assert_eq!(reopened.list_users().len(), 1);
         assert!(admin.role.can_manage_users());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_default_admin_bootstraps_once_with_random_password() {
+        let dir = std::env::temp_dir().join(format!("mcsl_auto_admin_{}", Uuid::new_v4()));
+        let auth = ClientAuth::open(&dir, true).unwrap();
+        let (username, password) = auth.ensure_default_admin().unwrap().expect("should create");
+        assert_eq!(username, "admin");
+        assert!(password.len() >= 16);
+        assert!(auth.ensure_default_admin().unwrap().is_none());
+        let (user, tok) = auth.login(&username, &password).unwrap();
+        assert_eq!(user.role, Role::Admin);
+        assert!(auth.verify_jwt(&tok).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
