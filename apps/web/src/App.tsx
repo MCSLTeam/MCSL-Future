@@ -27,6 +27,7 @@ export function App() {
   const { checked, requireAuth, user, checkStatus } = useAuthStore();
   const loadServerNodes = useMfpStore((s) => s.loadServerNodes);
   const managedByServer = useMfpStore((s) => s.managedByServer);
+  const nodesLoaded = useMfpStore((s) => s.nodesLoaded);
   const nodeCount = useMfpStore((s) => s.nodes.length);
 
   useEffect(() => {
@@ -49,7 +50,11 @@ export function App() {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  if (checked && requireAuth && !user) {
+  if (!checked) {
+    return <div className="min-h-screen bg-[var(--background)]" />;
+  }
+
+  if (requireAuth && !user) {
     return (
       <MotionConfig reducedMotion="user">
         <QueryClientProvider client={queryClient}>
@@ -62,6 +67,9 @@ export function App() {
   // Skip blocking first-setup wizard when running unified mode with an auto-registered daemon,
   // unless the user explicitly clicked "Re-run First Setup Wizard" in Settings.
   const explicitlyReopenedWizard = localStorage.getItem("mcsl.setup_done") === "false";
+  if (!setupDone && !explicitlyReopenedWizard && !nodesLoaded) {
+    return <div className="min-h-screen bg-[var(--background)]" />;
+  }
   const autoReady = managedByServer && nodeCount > 0 && !explicitlyReopenedWizard;
 
   if (!setupDone && !autoReady) {

@@ -99,6 +99,7 @@ function buildNodeWsUrl(node: DaemonNodeEntry): string {
 interface MfpState {
   nodes: DaemonNodeEntry[];
   managedByServer: boolean;
+  nodesLoaded: boolean;
   nodesError: string | null;
   connections: Record<string, NodeConnection>;
   activeNodeId: string | null;
@@ -139,6 +140,7 @@ export const useMfpStore = create<MfpState>((set, get) => {
   return {
     nodes: loadNodes(),
     managedByServer: false,
+    nodesLoaded: false,
     nodesError: null,
     connections: {},
     activeNodeId: null,
@@ -158,18 +160,20 @@ export const useMfpStore = create<MfpState>((set, get) => {
         if (!res.ok) {
           // If standalone Vite dev server (no backend) keep localStorage nodes.
           if (res.status === 404 || res.status === 502 || res.status === 503) {
-            set({ managedByServer: false });
+            set({ managedByServer: false, nodesLoaded: true });
+          } else {
+            set({ nodesLoaded: true });
           }
           return;
         }
         const contentType = res.headers.get("content-type") ?? "";
         if (!contentType.includes("application/json")) {
-          set({ managedByServer: false });
+          set({ managedByServer: false, nodesLoaded: true });
           return;
         }
         const data = (await res.json()) as { nodes?: ServerNodeDto[] };
         const serverNodes = (data.nodes ?? []).map(mapServerNode);
-        set({ nodes: serverNodes, managedByServer: true, nodesError: null });
+        set({ nodes: serverNodes, managedByServer: true, nodesLoaded: true, nodesError: null });
 
         // Auto-connect to the local daemon (or first registered node) via /proxy/{id}/api/v2.
         const currentActive = get().activeNodeId;
@@ -182,7 +186,7 @@ export const useMfpStore = create<MfpState>((set, get) => {
           }
         }
       } catch {
-        set({ managedByServer: false });
+        set({ managedByServer: false, nodesLoaded: true });
       }
     },
 
@@ -417,6 +421,7 @@ export const useMfpStore = create<MfpState>((set, get) => {
       const nextNodes = get().managedByServer ? [] : get().nodes;
       set({
         nodes: nextNodes,
+        nodesLoaded: false,
         connections: {},
         activeNodeId: null,
         connState: "disconnected",
