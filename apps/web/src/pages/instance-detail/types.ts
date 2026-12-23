@@ -2,6 +2,7 @@ export type TabId =
   | "board"
   | "console"
   | "files"
+  | "components"
   | "backups"
   | "schedules"
   | "rules"

@@ -6,6 +6,8 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import {
   ArrowLeft,
+  Check,
+  Copy,
   Download,
   FilePlus,
   FolderPlus,
@@ -15,8 +17,8 @@ import {
   Pencil,
   Play,
   RefreshCw,
-  RotateCcw,
   RotateCw,
+  Search,
   Send,
   Skull,
   Square,
@@ -48,6 +50,7 @@ import {
 
 import { BackupsTab } from "./instance-detail/BackupsTab.tsx";
 import { BoardTab } from "./instance-detail/BoardTab.tsx";
+import { ComponentsTab } from "./instance-detail/ComponentsTab.tsx";
 import { EventRulesTab, type EventRuleItem } from "./instance-detail/EventRulesTab.tsx";
 import { SchedulesTab } from "./instance-detail/SchedulesTab.tsx";
 import { SettingsTab } from "./instance-detail/SettingsTab.tsx";
@@ -91,6 +94,13 @@ export function InstanceDetailPage() {
   const [powerMenuOpen, setPowerMenuOpen] = useState(false);
   const [consoleFullscreen, setConsoleFullscreen] = useState(false);
   const [command, setCommand] = useState("");
+  const [cmdHistory, setCmdHistory] = useState<string[]>([]);
+  const [cmdHistoryIdx, setCmdHistoryIdx] = useState<number>(-1);
+  const [logFilter, setLogFilter] = useState("");
+  const [logsCopied, setLogsCopied] = useState(false);
+  const rawLogsRef = useRef<string[]>([]);
+  const logFilterRef = useRef("");
+  logFilterRef.current = logFilter;
 
   // Files state
   const [cwd, setCwd] = useState(".");
@@ -139,17 +149,41 @@ export function InstanceDetailPage() {
     setProc(res);
   }
 
+  function formatLogLine(line: string): string {
+    if (line.includes("\x1b[")) return line;
+    if (/\/(ERROR|FATAL|SEVERE)\b|\b(ERROR|FATAL|Exception|Caused by:)/i.test(line)) {
+      return `\x1b[31m${line}\x1b[0m`;
+    }
+    if (/\/WARN\b|\bWARNING\b|\bWARN:/i.test(line)) {
+      return `\x1b[33m${line}\x1b[0m`;
+    }
+    if (/\/INFO\b/i.test(line)) {
+      return `\x1b[36m${line}\x1b[0m`;
+    }
+    return line;
+  }
+
+  function redrawTerminal() {
+    const term = termRef.current;
+    if (!term) return;
+    const q = logFilterRef.current.trim().toLowerCase();
+    term.reset();
+    for (const line of rawLogsRef.current) {
+      if (!q || line.toLowerCase().includes(q)) {
+        term.writeln(formatLogLine(line));
+      }
+    }
+    term.scrollToBottom();
+  }
+
   async function loadLogs() {
     if (!client || !id || !termRef.current) return;
     const res = await client.request<{ lines: string[] }>("mcsl.instance.log.get", {
       instance_id: id,
       limit: 500,
     });
-    termRef.current.reset();
-    for (const line of res.lines ?? []) {
-      termRef.current.writeln(line);
-    }
-    termRef.current.scrollToBottom();
+    rawLogsRef.current = res.lines ?? [];
+    redrawTerminal();
   }
 
   const instanceRoot = id ? `instances/${id}` : ".";
@@ -311,7 +345,14 @@ export function InstanceDetailPage() {
         const meta = ev.params.meta as { instance_id?: string } | null | undefined;
         const data = ev.params.data as { log?: string } | null | undefined;
         if (meta?.instance_id === id && typeof data?.log === "string") {
-          term.writeln(data.log);
+          rawLogsRef.current.push(data.log);
+          if (rawLogsRef.current.length > 2000) {
+            rawLogsRef.current.splice(0, rawLogsRef.current.length - 2000);
+          }
+          const q = logFilterRef.current.trim().toLowerCase();
+          if (!q || data.log.toLowerCase().includes(q)) {
+            term.writeln(formatLogLine(data.log));
+          }
         }
       });
       void client.subscribe("mcsl.event.instance.log").catch(() => {});
@@ -379,6 +420,11 @@ export function InstanceDetailPage() {
   }, [tab, client, id, proc?.console_attachable, proc?.log_only_after_restart]);
 
   useEffect(() => {
+    if (tab === "console") redrawTerminal();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [logFilter]);
+
+  useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
       window.dispatchEvent(new Event("resize"));
     });
@@ -435,12 +481,41 @@ export function InstanceDetailPage() {
 
   async function handleSendCommand(e: React.FormEvent) {
     e.preventDefault();
-    if (!client || !id || !command.trim()) return;
+    const trimmed = command.trim();
+    if (!client || !id || !trimmed) return;
     await client.request("mcsl.instance.command.send", {
       instance_id: id,
-      command: command.trim(),
+      command: trimmed,
     });
+    setCmdHistory((prev) => [trimmed, ...prev.filter((c) => c !== trimmed)].slice(0, 50));
+    setCmdHistoryIdx(-1);
     setCommand("");
+  }
+
+  function handleCommandKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "ArrowUp") {
+      if (!cmdHistory.length) return;
+      e.preventDefault();
+      const next = Math.min(cmdHistory.length - 1, cmdHistoryIdx + 1);
+      setCmdHistoryIdx(next);
+      setCommand(cmdHistory[next] ?? "");
+    } else if (e.key === "ArrowDown") {
+      if (cmdHistoryIdx < 0) return;
+      e.preventDefault();
+      const next = cmdHistoryIdx - 1;
+      setCmdHistoryIdx(next);
+      setCommand(next >= 0 ? (cmdHistory[next] ?? "") : "");
+    }
+  }
+
+  async function handleCopyLogs() {
+    try {
+      await navigator.clipboard.writeText(rawLogsRef.current.join("\n"));
+      setLogsCopied(true);
+      window.setTimeout(() => setLogsCopied(false), 1600);
+    } catch {
+      // ignore clipboard errors in restricted contexts
+    }
   }
 
   async function handleOpenFile(entry: DirEntry) {
@@ -735,6 +810,7 @@ export function InstanceDetailPage() {
     ["board", isZh ? "概览" : "Board"],
     ["console", t("detail.tab.console")],
     ["files", t("detail.tab.files")],
+    ["components", isZh ? "模组 / 插件" : "Mods & Plugins"],
     ["backups", t("detail.tab.backups")],
     ["schedules", t("detail.tab.schedules")],
     ["rules", isZh ? "事件触发" : "Event Triggers"],
@@ -844,6 +920,9 @@ export function InstanceDetailPage() {
       >
         {tab === "board" && (
           <BoardTab
+            client={client}
+            nodeId={activeNodeId}
+            instanceId={id}
             nodeName={activeNode?.name}
             endpointUrl={activeNode?.endpointUrl}
             proc={proc}
@@ -867,16 +946,36 @@ export function InstanceDetailPage() {
               </div>
             )}
 
-            {/* WPF CommandPage clean console toolbar (no Executable/Args clutter) */}
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-[var(--muted)]">
-                {settingsMeta.core_path
-                  ? `${settingsMeta.core_path}${settingsMeta.mc_version ? ` · ${settingsMeta.mc_version}` : ""}`
-                  : isZh
-                    ? "实时控制台"
-                    : "Live Console"}
-              </span>
+            {/* WPF CommandPage clean console toolbar with search filter & Copy All */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="hidden truncate text-xs text-[var(--muted)] sm:inline">
+                  {settingsMeta.core_path
+                    ? `${settingsMeta.core_path}${settingsMeta.mc_version ? ` · ${settingsMeta.mc_version}` : ""}`
+                    : isZh
+                      ? "实时控制台"
+                      : "Live Console"}
+                </span>
+                <div className="relative max-w-60 flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
+                  <input
+                    type="text"
+                    value={logFilter}
+                    onChange={(e) => setLogFilter(e.target.value)}
+                    placeholder={isZh ? "筛选日志..." : "Filter logs..."}
+                    className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] pl-8 pr-2.5 text-xs outline-none focus:border-[var(--brand-text)]"
+                  />
+                </div>
+              </div>
               <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void handleCopyLogs()}
+                  title={isZh ? "复制全部日志" : "Copy All Logs"}
+                >
+                  {logsCopied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                </Button>
                 <Button
                   size="sm"
                   variant="ghost"
@@ -912,7 +1011,11 @@ export function InstanceDetailPage() {
             <form onSubmit={(e) => void handleSendCommand(e)} className="flex gap-2">
               <Input
                 value={command}
-                onChange={(e) => setCommand(e.target.value)}
+                onChange={(e) => {
+                  setCommand(e.target.value);
+                  setCmdHistoryIdx(-1);
+                }}
+                onKeyDown={handleCommandKeyDown}
                 placeholder={
                   canSendCommand
                     ? t("detail.console.command_placeholder")
@@ -1095,6 +1198,10 @@ export function InstanceDetailPage() {
           </div>
         )}
 
+        {tab === "components" && (
+          <ComponentsTab client={client} nodeId={activeNodeId} instanceId={id} />
+        )}
+
         {tab === "backups" && (
           <BackupsTab
             t={t}
@@ -1131,6 +1238,8 @@ export function InstanceDetailPage() {
         {tab === "settings" && (
           <SettingsTab
             t={t}
+            client={client}
+            instanceId={id}
             meta={settingsMeta}
             rawJson={settingsJson}
             savedNotice={savedNotice}

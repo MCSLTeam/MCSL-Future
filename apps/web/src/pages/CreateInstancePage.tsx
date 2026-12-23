@@ -54,6 +54,8 @@ export function CreateInstancePage() {
   const [coreDownloadUrl, setCoreDownloadUrl] = useState("");
   const [mcVersion, setMcVersion] = useState("");
   const [loaderVersion, setLoaderVersion] = useState("");
+  const [serverPort, setServerPort] = useState("25565");
+  const [acceptEula, setAcceptEula] = useState(true);
   const [runCommand, setRunCommand] = useState("");
 
   // JVM / Runtime settings
@@ -170,6 +172,25 @@ export function CreateInstancePage() {
           url: coreDownloadUrl.trim(),
           destination: `downloads/${name.trim().replace(/[^a-zA-Z0-9._-]/g, "_")}_${corePath.trim() || "server.jar"}`,
         });
+      }
+      if (category === "minecraft") {
+        if (acceptEula) {
+          await client
+            .request("mcsl.file.write", {
+              path: `instances/${instId}/eula.txt`,
+              content: "eula=true\n",
+            })
+            .catch(() => {});
+        }
+        const parsedPort = Number.parseInt(serverPort.trim(), 10);
+        if (Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535) {
+          await client
+            .request("mcsl.file.write", {
+              path: `instances/${instId}/server.properties`,
+              content: `server-port=${parsedPort}\n`,
+            })
+            .catch(() => {});
+        }
       }
       await refreshInstances();
       navigate(`/instances/${instId}`);
@@ -378,28 +399,62 @@ export function CreateInstancePage() {
               </div>
 
               {(category === "minecraft" || isModLoader) && (
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">
-                      {isZh ? "游戏版本（可选）" : "Minecraft Version (optional)"}
-                    </Label>
-                    <Input
-                      value={mcVersion}
-                      onChange={(e) => setMcVersion(e.target.value)}
-                      placeholder="1.21.4"
-                    />
-                  </div>
-                  {isModLoader && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                     <div className="space-y-1.5">
                       <Label className="text-xs font-medium">
-                        {isZh ? "加载器版本（可选）" : "Loader Version (optional)"}
+                        {isZh ? "游戏版本（可选）" : "Minecraft Version (optional)"}
                       </Label>
                       <Input
-                        value={loaderVersion}
-                        onChange={(e) => setLoaderVersion(e.target.value)}
-                        placeholder="latest"
+                        value={mcVersion}
+                        onChange={(e) => setMcVersion(e.target.value)}
+                        placeholder="1.21.4"
                       />
                     </div>
+                    {isModLoader && (
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-medium">
+                          {isZh ? "加载器版本（可选）" : "Loader Version (optional)"}
+                        </Label>
+                        <Input
+                          value={loaderVersion}
+                          onChange={(e) => setLoaderVersion(e.target.value)}
+                          placeholder="latest"
+                        />
+                      </div>
+                    )}
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-medium">
+                        {isZh ? "服务器端口" : "Server Port"}
+                      </Label>
+                      <Input
+                        value={serverPort}
+                        onChange={(e) => setServerPort(e.target.value)}
+                        placeholder="25565"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[var(--muted)]">
+                      {isZh ? "常用版本：" : "Quick versions:"}
+                    </span>
+                    {["1.21.4", "1.20.4", "1.19.4", "1.18.2", "1.16.5", "1.12.2"].map((ver) => (
+                      <button
+                        key={ver}
+                        type="button"
+                        onClick={() => setMcVersion(ver)}
+                        className="rounded-md border border-[var(--border)] px-2 py-0.5 font-mono text-[11px] text-[var(--muted)] transition-colors hover:border-[var(--brand-text)] hover:text-[var(--brand-text)]"
+                      >
+                        {ver}
+                      </button>
+                    ))}
+                  </div>
+                  {category === "minecraft" && (
+                    <Checkbox isSelected={acceptEula} onChange={setAcceptEula}>
+                      {isZh
+                        ? "创建时自动写入 eula=true（同意 Minecraft EULA）"
+                        : "Automatically accept Minecraft EULA (write eula.txt)"}
+                    </Checkbox>
                   )}
                 </div>
               )}

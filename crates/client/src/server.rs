@@ -98,6 +98,10 @@ pub fn build_router(state: Arc<ClientState>) -> Router {
             "/ext/{daemon_id}/{plugin_id}/{*path}",
             get(proxy_extension_asset),
         )
+        .route(
+            "/api/client/daemon/{daemon_id}/{*rest}",
+            get(proxy_daemon_helper).post(proxy_daemon_helper),
+        )
         .fallback(serve_static)
         .with_state(state)
 }
@@ -676,6 +680,122 @@ async fn proxy_extension_asset(
             (header::CACHE_CONTROL, "no-store".to_owned()),
         ],
         body,
+    )
+        .into_response()
+}
+
+fn is_allowed_daemon_helper_path(rest: &str) -> bool {
+    let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["slp", id] => Uuid::parse_str(id).is_ok(),
+        ["components", id] => Uuid::parse_str(id).is_ok(),
+        ["components", id, "toggle"] => Uuid::parse_str(id).is_ok(),
+        _ => false,
+    }
+}
+
+/// Authenticated allowlisted HTTP proxy for daemon helper endpoints (`slp`, `components`).
+/// Keeps MFP v2 `catalog.rs` frozen at 106 RPC methods while enforcing auth & TOFU pinning.
+async fn proxy_daemon_helper(
+    method: axum::http::Method,
+    Path((daemon_id, rest)): Path<(Uuid, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    State(state): State<Arc<ClientState>>,
+    body_bytes: axum::body::Bytes,
+) -> Response {
+    if let Err(resp) = require_user(&state, &headers, Some(&query)) {
+        return resp;
+    }
+    let clean_rest = rest.trim_start_matches('/');
+    if !is_allowed_daemon_helper_path(clean_rest) {
+        return (StatusCode::FORBIDDEN, "helper endpoint not allowlisted").into_response();
+    }
+    let Some(node) = state.registry.get(daemon_id) else {
+        return (StatusCode::NOT_FOUND, "node_not_found").into_response();
+    };
+    let (use_tls, rem) = if let Some(s) = node.endpoint_url.strip_prefix("wss://") {
+        (true, s)
+    } else if let Some(s) = node.endpoint_url.strip_prefix("ws://") {
+        (false, s)
+    } else {
+        return (StatusCode::BAD_GATEWAY, "unsupported upstream scheme").into_response();
+    };
+    let host_port = rem
+        .split('/')
+        .next()
+        .unwrap_or(rem)
+        .split('?')
+        .next()
+        .unwrap_or(rem);
+    let host_only = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or(host_port)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+
+    let req_path = format!("/api/daemon/{clean_rest}");
+    let mut raw_req = if method == axum::http::Method::POST {
+        format!(
+            "POST {req_path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body_bytes.len()
+        )
+        .into_bytes()
+    } else {
+        format!("GET {req_path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n")
+            .into_bytes()
+    };
+    if method == axum::http::Method::POST {
+        raw_req.extend_from_slice(&body_bytes);
+    }
+
+    let raw_resp = match fetch_upstream_http(
+        Arc::clone(&state.registry),
+        daemon_id,
+        host_port,
+        host_only,
+        use_tls,
+        &raw_req,
+    )
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            warn!(daemon_id = %daemon_id, path = %req_path, error = %err, "failed to proxy daemon helper");
+            return (StatusCode::BAD_GATEWAY, err).into_response();
+        }
+    };
+
+    let Some(split_pos) = raw_resp.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return (StatusCode::BAD_GATEWAY, "invalid upstream HTTP response").into_response();
+    };
+    let head_str = String::from_utf8_lossy(&raw_resp[..split_pos]);
+    let resp_body = raw_resp[split_pos + 4..].to_vec();
+    let status_code = head_str
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .and_then(|c| StatusCode::from_u16(c).ok())
+        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let content_type = head_str
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("content-type")
+                .then(|| v.trim().to_owned())
+        })
+        .unwrap_or_else(|| "application/json".to_owned());
+
+    (
+        status_code,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        resp_body,
     )
         .into_response()
 }

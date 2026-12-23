@@ -1,16 +1,55 @@
 import { Suspense, lazy, useEffect, useState } from "react";
-import { Save } from "lucide-react";
+import { Save, SlidersHorizontal, Sparkles } from "lucide-react";
 
 import type { TranslationKey } from "@mcslteam/mcsl-locales";
-import { Button, Card, Input, Label } from "@mcslteam/mcsl-ui-kit";
+import type { MfpClient } from "@mcslteam/mcsl-protocol-ts";
+import { Button, Card, Checkbox, Input, Label } from "@mcslteam/mcsl-ui-kit";
 
 import { useUiStore } from "../../stores/uiStore.ts";
 import type { InstanceSettingsMeta } from "../../utils/instanceStart.ts";
 
 const CodeEditor = lazy(() => import("../../components/CodeEditor.tsx"));
 
+const AIKAR_FLAGS =
+  "-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=20 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1";
+
+function parseProps(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq > 0) out[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1);
+  }
+  return out;
+}
+
+function mergeProps(raw: string, updates: Record<string, string>): string {
+  const remaining = new Map(Object.entries(updates));
+  const lines = raw.split(/\r?\n/).map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) return line;
+    const eq = trimmed.indexOf("=");
+    if (eq > 0) {
+      const k = trimmed.slice(0, eq).trim();
+      if (remaining.has(k)) {
+        const val = remaining.get(k)!;
+        remaining.delete(k);
+        return `${k}=${val}`;
+      }
+    }
+    return line;
+  });
+  for (const [k, v] of remaining.entries()) {
+    lines.push(`${k}=${v}`);
+  }
+  return lines.join("\n").replace(/\n*$/, "\n");
+}
+
 interface SettingsTabProps {
   t: (key: TranslationKey) => string;
+  client?: MfpClient | null;
+  instanceId?: string;
   meta: InstanceSettingsMeta;
   rawJson: string;
   savedNotice: string | null;
@@ -20,10 +59,12 @@ interface SettingsTabProps {
 
 /**
  * User-friendly WPF `InstanceSettingsPage.xaml` equivalent.
- * Puts executable/core/JVM/directory fields in a clean form and tucks raw JSON under `<details>`.
+ * Includes JVM/Aikar presets, `server.properties` quick editor, and collapsed raw JSON.
  */
 export function SettingsTab({
   t,
+  client,
+  instanceId,
   meta,
   rawJson,
   savedNotice,
@@ -40,6 +81,21 @@ export function SettingsTab({
   const [runCommand, setRunCommand] = useState(meta.run_command ?? "");
   const [advancedJson, setAdvancedJson] = useState(rawJson);
 
+  // server.properties quick editor
+  const [propsRaw, setPropsRaw] = useState("");
+  const [propsLoaded, setPropsLoaded] = useState(false);
+  const [propsSaving, setPropsSaving] = useState(false);
+  const [propsNotice, setPropsNotice] = useState<string | null>(null);
+  const [propMotd, setPropMotd] = useState("");
+  const [propPort, setPropPort] = useState("25565");
+  const [propMaxPlayers, setPropMaxPlayers] = useState("20");
+  const [propGamemode, setPropGamemode] = useState("survival");
+  const [propDifficulty, setPropDifficulty] = useState("easy");
+  const [propViewDistance, setPropViewDistance] = useState("10");
+  const [propOnlineMode, setPropOnlineMode] = useState(true);
+  const [propPvp, setPropPvp] = useState(true);
+  const [propWhitelist, setPropWhitelist] = useState(false);
+
   useEffect(() => {
     setProgram(meta.program ?? "");
     setCorePath(meta.core_path ?? "");
@@ -54,6 +110,37 @@ export function SettingsTab({
     setAdvancedJson(rawJson);
   }, [rawJson]);
 
+  useEffect(() => {
+    if (!client || !instanceId) return;
+    let cancelled = false;
+    void client
+      .request<{ content: string }>("mcsl.file.read", {
+        path: `instances/${instanceId}/server.properties`,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const raw = res.content ?? "";
+        const map = parseProps(raw);
+        setPropsRaw(raw);
+        setPropMotd(map.motd ?? "");
+        setPropPort(map["server-port"] ?? "25565");
+        setPropMaxPlayers(map["max-players"] ?? "20");
+        setPropGamemode(map.gamemode ?? "survival");
+        setPropDifficulty(map.difficulty ?? "easy");
+        setPropViewDistance(map["view-distance"] ?? "10");
+        setPropOnlineMode((map["online-mode"] ?? "true") !== "false");
+        setPropPvp((map.pvp ?? "true") !== "false");
+        setPropWhitelist(map["white-list"] === "true");
+        setPropsLoaded(true);
+      })
+      .catch(() => {
+        if (!cancelled) setPropsLoaded(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, instanceId]);
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     onSaveMeta({
@@ -66,6 +153,38 @@ export function SettingsTab({
       cwd: cwd.trim() || null,
       run_command: runCommand.trim() || null,
     });
+  }
+
+  async function handleSaveProps() {
+    if (!client || !instanceId) return;
+    setPropsSaving(true);
+    setPropsNotice(null);
+    try {
+      const next = mergeProps(propsRaw, {
+        motd: propMotd,
+        "server-port": propPort.trim() || "25565",
+        "max-players": propMaxPlayers.trim() || "20",
+        gamemode: propGamemode.trim() || "survival",
+        difficulty: propDifficulty.trim() || "easy",
+        "view-distance": propViewDistance.trim() || "10",
+        "online-mode": propOnlineMode ? "true" : "false",
+        pvp: propPvp ? "true" : "false",
+        "white-list": propWhitelist ? "true" : "false",
+      });
+      await client.request("mcsl.file.write", {
+        path: `instances/${instanceId}/server.properties`,
+        content: next,
+      });
+      setPropsRaw(next);
+      setPropsNotice(t("action.saved"));
+      setTimeout(() => setPropsNotice(null), 1800);
+    } finally {
+      setPropsSaving(false);
+    }
+  }
+
+  function applyJvmPreset(xms: string, xmx: string, withAikar = false) {
+    setJvmArgs(withAikar ? `-Xms${xms} -Xmx${xmx} ${AIKAR_FLAGS}` : `-Xms${xms} -Xmx${xmx}`);
   }
 
   return (
@@ -115,10 +234,37 @@ export function SettingsTab({
             </div>
           </div>
 
-          <div className="space-y-1">
-            <Label className="text-xs font-medium">
-              {isZh ? "JVM 启动参数" : "JVM Arguments"}
-            </Label>
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label className="text-xs font-medium">
+                {isZh ? "JVM 启动参数" : "JVM Arguments"}
+              </Label>
+              <div className="flex flex-wrap gap-1.5">
+                <Button size="sm" variant="ghost" onClick={() => applyJvmPreset("1024M", "2048M")}>
+                  1G–2G
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => applyJvmPreset("2048M", "4096M")}>
+                  2G–4G
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => applyJvmPreset("4096M", "8192M")}>
+                  4G–8G
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    setJvmArgs((prev) =>
+                      prev.includes("G1NewSizePercent")
+                        ? prev
+                        : `${prev.trim() || "-Xms1024M -Xmx2048M"} ${AIKAR_FLAGS}`,
+                    )
+                  }
+                >
+                  <Sparkles className="h-3 w-3" />
+                  Aikar Flags
+                </Button>
+              </div>
+            </div>
             <Input
               value={jvmArgs}
               onChange={(e) => setJvmArgs(e.target.value)}
@@ -157,6 +303,70 @@ export function SettingsTab({
           </div>
         </Card>
       </form>
+
+      {/* server.properties Quick Editor */}
+      {propsLoaded && (
+        <Card className="space-y-4 p-5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <SlidersHorizontal className="h-4 w-4 text-[var(--brand-text)]" />
+              {isZh ? "server.properties 快捷编辑" : "server.properties Quick Editor"}
+            </h3>
+            {propsNotice && <span className="text-xs text-[var(--brand-text)]">{propsNotice}</span>}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="space-y-1 md:col-span-2">
+              <Label className="text-xs font-medium">MOTD</Label>
+              <Input value={propMotd} onChange={(e) => setPropMotd(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-medium">{isZh ? "端口" : "Server Port"}</Label>
+              <Input value={propPort} onChange={(e) => setPropPort(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-medium">{isZh ? "最大玩家数" : "Max Players"}</Label>
+              <Input value={propMaxPlayers} onChange={(e) => setPropMaxPlayers(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-medium">{isZh ? "游戏模式" : "Gamemode"}</Label>
+              <Input value={propGamemode} onChange={(e) => setPropGamemode(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-medium">{isZh ? "难度" : "Difficulty"}</Label>
+              <Input value={propDifficulty} onChange={(e) => setPropDifficulty(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-medium">{isZh ? "视距 (chunks)" : "View Distance"}</Label>
+              <Input value={propViewDistance} onChange={(e) => setPropViewDistance(e.target.value)} />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-5 pt-1 text-xs">
+            <Checkbox isSelected={propOnlineMode} onChange={setPropOnlineMode}>
+              {isZh ? "正版验证 (online-mode)" : "Online Mode"}
+            </Checkbox>
+            <Checkbox isSelected={propPvp} onChange={setPropPvp}>
+              PVP
+            </Checkbox>
+            <Checkbox isSelected={propWhitelist} onChange={setPropWhitelist}>
+              {isZh ? "白名单 (white-list)" : "Whitelist"}
+            </Checkbox>
+          </div>
+
+          <div>
+            <Button
+              size="sm"
+              variant="primary"
+              isDisabled={propsSaving}
+              onClick={() => void handleSaveProps()}
+            >
+              <Save className="h-3.5 w-3.5" />
+              {isZh ? "保存 server.properties" : "Save server.properties"}
+            </Button>
+          </div>
+        </Card>
+      )}
 
       {/* Advanced raw JSON tucked away cleanly */}
       <details className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
