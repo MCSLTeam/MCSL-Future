@@ -15,20 +15,60 @@
 
 </div>
 
-> **2.0 全量重构（`feat/full-rewrite`）**：MCServerLauncher Future 正在基于 **Rust + React (HeroUI)** 进行全量重构，交付内嵌纯 WebUI 的零依赖单文件产物（`mcsl`）。
+> **统一 Monorepo（2.0）**：MCServerLauncher Future 以内嵌纯 WebUI 的零依赖单文件可执行程序（`mcsl`）交付，同时整合了已迁移的插件生态应用（`apps/registry`、`apps/market`、`apps/designer`）。
 
 ## 概览
 
 MCServerLauncher Future 是新一代服务器管理软件，作为 [MCServerLauncher 2](https://github.com/MCSLTeam/MCSL2) 的下一世代产品，提供统一的多节点、多实例、控制台与文件管理体验。
 
+## 仓库结构
+
+- `crates/mcsl` — 统一单文件入口（`mcsl`、`--client-only`、`--daemon-only`、`--tls-cert/--tls-key`、`--daemon-tls-cert/--daemon-tls-key`）
+- `crates/client` — 控制面 IAM（Argon2id + HS256 JWT + RBAC）、AES-256-GCM 凭据保险库、可选内置 TLS、支持 TOFU 指纹钉扎的 `/proxy/{daemon_id}/api/v2` WS 代理与内嵌 WebUI
+- `crates/daemon` — 进程 / PTY / 文件 / 实例节点服务，支持 `auth_tokens` 持久化与可选 `postgres` feature（`--features postgres`）
+- `crates/core` — 领域模型、SeaORM 持久化与运行时抽象
+- `crates/protocol` — MFP v2.0 JSON-RPC / WebSocket 共享协议
+- `crates/plugin-sdk` — 进程外插件 SDK，支持 Ed25519 签名校验与信任根管理
+- `apps/web` — React 19 + HeroUI WebUI / 可安装 PWA（WCO、Service Worker、沙箱 `ExtensionFrame`）
+- `apps/registry` — 插件注册表服务
+- `apps/market` — 插件市场（`api`、`web`、`e2e`）
+- `apps/designer` — 插件与扩展模板设计器
+- `packages/*` — 共享 TS 协议客户端、多语言包与 UI 组件库
+
 ## 核心特性
 
-- **单文件零依赖部署**：内置完整 WebUI 的单一可执行文件，开箱即用，也支持节点端与控制端独立部署。
-- **多节点与多实例管理**：在一个统一界面中集中管理多台主机上的 Minecraft 服务端及通用控制台进程，内置基于角色的权限控制（RBAC）。
+- **单文件与 Docker 部署**：内置完整 WebUI 的单一可执行文件（`mcsl`），支持控制端与节点端分离部署及多阶段 `Dockerfile` 生产镜像。
+- **纵深安全能力**：首次初始化管理员、Argon2id + HS256 JWT 登录态、`admin`/`operator`/`viewer` RBAC、AES-256-GCM 加密上游节点凭据保险库、可选内置 TLS、`wss://` TOFU 指纹钉扎与 Ed25519 扩展签名。
+- **多节点与多实例管理**：通过鉴权 `/proxy/{daemon_id}/api/v2` 代理集中管理多台主机上的 Minecraft 服务端及通用控制台进程。
 - **实时终端与状态监控**：基于 `xterm.js` 的低延迟交互式 PTY 控制台，实时查看进程状态与资源占用。
-- **内置文件管理与编辑器**：在浏览器中直接浏览、上传/下载文件，并通过 Monaco Editor 在线编辑服务端配置。
-- **现代化 WebUI 与 PWA**：基于 React 19 + HeroUI 的响应式界面，支持 WCO 无边框 PWA 桌面级体验与多语言国际化。
-- **可扩展插件生态**：支持沙箱隔离的进程外插件机制，并配套扩展模板设计器与插件市场。
+- **内置文件管理与编辑器**：在浏览器中直接浏览、上传/下载文件，并通过离线 Monaco Editor 在线编辑服务端配置。
+- **现代化 WebUI 与 PWA**：基于 React 19 + HeroUI 的响应式界面，支持 WCO 无边框 PWA 桌面级体验、Service Worker 与多语言国际化。
+- **可扩展插件生态**：支持沙箱隔离的进程外插件与 `sandbox="allow-scripts"` iframe 前端扩展托管，配套整合的 Registry、Market 与 Designer。
+
+## 快速开始
+
+```bash
+# 构建前端工作区与后端二进制
+pnpm install
+pnpm -r --if-present build
+cargo build --bin mcsl
+
+# 启动一体式单文件（控制端 + 本地节点端）
+./target/debug/mcsl
+
+# 仅启动控制端并启用内置 TLS
+./target/debug/mcsl --client-only --tls-cert cert.pem --tls-key key.pem
+```
+
+## 验证命令
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo check -p mcsl-core --features postgres
+pnpm typecheck && pnpm lint && pnpm test
+```
 
 ## 运行环境
 

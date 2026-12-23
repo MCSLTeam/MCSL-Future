@@ -15,20 +15,60 @@ English | [简体中文](README_ZH.md)
 
 </div>
 
-> **2.0 Full Rewrite (`feat/full-rewrite`)**: MCServerLauncher Future is being rewritten in **Rust + React (HeroUI)** as a single zero-dependency binary (`mcsl`) with an embedded pure WebUI.
+> **Unified Monorepo (2.0)**: MCServerLauncher Future ships as a single zero-dependency Rust + React (HeroUI) binary (`mcsl`) embedding the pure WebUI, alongside the migrated plugin ecosystem apps (`apps/registry`, `apps/market`, `apps/designer`).
 
 ## Overview
 
 MCServerLauncher Future is the next generation of server management software for Minecraft servers and general console applications, evolving from [MCServerLauncher 2](https://github.com/MCSLTeam/MCSL2).
 
+## Repository Layout
+
+- `crates/mcsl` — Unified single-binary launcher (`mcsl`, `--client-only`, `--daemon-only`, `--tls-cert/--tls-key`, `--daemon-tls-cert/--daemon-tls-key`)
+- `crates/client` — Control plane IAM (Argon2id + HS256 JWT + RBAC), AES-256-GCM credential vault, optional TLS listener, TOFU-pinned `/proxy/{daemon_id}/api/v2` WebSocket relay, and embedded WebUI
+- `crates/daemon` — Process/PTY/file/instance daemon with persistent auth tokens and optional `postgres` storage feature (`--features postgres`)
+- `crates/core` — Domain models, SeaORM persistence, and runtime abstractions
+- `crates/protocol` — Shared MFP v2.0 JSON-RPC / WebSocket protocol definitions
+- `crates/plugin-sdk` — Out-of-process plugin SDK with Ed25519 signature verification & trust roots
+- `apps/web` — React 19 + HeroUI WebUI / installable PWA (WCO, Service Worker, sandboxed `ExtensionFrame`)
+- `apps/registry` — Plugin registry service
+- `apps/market` — Plugin marketplace (`api`, `web`, `e2e`)
+- `apps/designer` — Plugin & extension template designer
+- `packages/*` — Shared TypeScript protocol client, locales, and UI kit
+
 ## Features
 
-- **Single-Binary Deployment**: Ship and run one zero-dependency executable with built-in WebUI, or run node and control plane independently.
-- **Multi-Node & Instance Management**: Manage Minecraft servers and general console processes across multiple hosts from a single unified interface with role-based access control (RBAC).
+- **Single-Binary & Docker Deployment**: Ship one standalone executable (`mcsl`) with embedded WebUI, run control plane and daemon separately, or deploy via the multi-stage `Dockerfile`.
+- **Hardened Security**: First-run admin setup, Argon2id + HS256 JWT auth, `admin`/`operator`/`viewer` RBAC, AES-256-GCM encrypted upstream daemon credential vault, optional built-in TLS, TOFU pinning for `wss://` relays, and Ed25519 extension signing.
+- **Multi-Node & Instance Management**: Manage Minecraft servers and general console processes across multiple hosts via authenticated `/proxy/{daemon_id}/api/v2` relays.
 - **Real-Time Terminal & Monitoring**: Low-latency interactive PTY console powered by `xterm.js`, live process status, and resource telemetry.
-- **Built-In File Manager & Editor**: Browse, upload/download, and safely edit server configuration files directly in the browser with Monaco Editor.
-- **Desktop-Like WebUI & PWA**: Responsive React 19 + HeroUI interface with Window Controls Overlay (WCO) borderless PWA support and multi-language localization.
-- **Extensible Plugin Ecosystem**: Extend functionality with sandboxed out-of-process plugins, plus dedicated template/extension designer and marketplace tooling.
+- **Built-In File Manager & Editor**: Browse, upload/download, and safely edit server configuration files directly in the browser with offline Monaco Editor.
+- **Desktop-Like WebUI & PWA**: Responsive React 19 + HeroUI interface with Window Controls Overlay (WCO), Service Worker offline shell, and multi-language localization.
+- **Extensible Plugin Ecosystem**: Sandboxed out-of-process plugins, `sandbox="allow-scripts"` iframe UI hosting, plus integrated Registry, Market, and Designer apps.
+
+## Quick Start
+
+```bash
+# Build WebUI and workspace
+pnpm install
+pnpm -r --if-present build
+cargo build --bin mcsl
+
+# Run unified single-binary (control plane + local daemon)
+./target/debug/mcsl
+
+# Run control plane only with TLS
+./target/debug/mcsl --client-only --tls-cert cert.pem --tls-key key.pem
+```
+
+## Verification Commands
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo check -p mcsl-core --features postgres
+pnpm typecheck && pnpm lint && pnpm test
+```
 
 ## Runtime Requirements
 

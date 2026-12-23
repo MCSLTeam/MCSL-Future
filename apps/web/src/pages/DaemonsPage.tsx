@@ -4,13 +4,18 @@ import { KeyRound, Plus, RefreshCw, Server, Trash2, Wifi } from "lucide-react";
 
 import { Badge, Button, Card, EmptyState, Input, Label } from "@mcslteam/mcsl-ui-kit";
 
+import { useAuthStore } from "../stores/authStore.ts";
 import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 
 export function DaemonsPage() {
   const { t } = useUiStore();
+  const user = useAuthStore((s) => s.user);
+  const canManageNodes = !user || user.role === "admin" || user.role === "operator";
   const {
     nodes,
+    managedByServer,
+    nodesError,
     connections,
     activeNodeId,
     connState,
@@ -43,11 +48,17 @@ export function DaemonsPage() {
     );
   }, [nodes, search]);
 
-  function handleAdd(e: React.FormEvent) {
+  async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim() || !endpointUrl.trim()) return;
-    addNode({ name: name.trim(), endpointUrl: endpointUrl.trim(), token: token.trim() });
-    setToken("");
+    if (!name.trim() || !endpointUrl.trim() || !canManageNodes) return;
+    const created = await addNode({
+      name: name.trim(),
+      endpointUrl: endpointUrl.trim(),
+      token: token.trim(),
+    });
+    if (created) {
+      setToken("");
+    }
   }
 
   async function handleIssueToken(e: React.FormEvent) {
@@ -112,6 +123,12 @@ export function DaemonsPage() {
                       <span className="truncate text-base font-semibold">{node.name}</span>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
+                      {node.managed && (
+                        <Badge tone="neutral">{t("daemons.managed")}</Badge>
+                      )}
+                      {node.hasCredential && (
+                        <Badge tone="success">{t("daemons.vault")}</Badge>
+                      )}
                       {isConnected && (
                         <Badge tone="success">{t("status.connected")}</Badge>
                       )}
@@ -156,15 +173,17 @@ export function DaemonsPage() {
                         {t("action.connect")}
                       </Button>
                     )}
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      isIconOnly
-                      title={t("action.remove")}
-                      onClick={() => removeNode(node.id)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+                    {canManageNodes && (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        isIconOnly
+                        title={t("action.remove")}
+                        onClick={() => void removeNode(node.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                   </div>
                 </Card>
               </motion.div>
@@ -173,12 +192,18 @@ export function DaemonsPage() {
         </div>
       )}
 
+      {nodesError && <p className="text-sm text-rose-500">{nodesError}</p>}
       {connError && <p className="text-sm text-rose-500">{connError}</p>}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <form onSubmit={handleAdd}>
+        <form onSubmit={(e) => void handleAdd(e)}>
           <Card className="h-full space-y-4 p-6">
-            <h2 className="text-sm font-semibold">{t("daemons.add_title")}</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold">{t("daemons.add_title")}</h2>
+              {managedByServer && (
+                <Badge tone="success">{t("daemons.vault")}</Badge>
+              )}
+            </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-medium">{t("daemons.name")}</Label>
               <Input value={name} onChange={(e) => setName(e.target.value)} />
@@ -192,7 +217,7 @@ export function DaemonsPage() {
               <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} />
             </div>
             <div>
-              <Button type="submit" variant="primary">
+              <Button type="submit" variant="primary" disabled={!canManageNodes}>
                 <Plus className="h-4 w-4" />
                 {t("action.add")}
               </Button>

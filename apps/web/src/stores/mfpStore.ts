@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { MfpClient, type EventNotification, type MfpConnectionState } from "@mcslteam/mcsl-protocol-ts";
 
 import type { DaemonNodeEntry, InstanceSummary } from "../api/types.ts";
+import { useAuthStore } from "./authStore.ts";
 
 const NODES_STORAGE_KEY = "mcsl.nodes";
 
@@ -63,8 +64,42 @@ function activeSnapshot(connections: Record<string, NodeConnection>, activeNodeI
   };
 }
 
+interface ServerNodeDto {
+  id: string;
+  name: string;
+  endpoint_url: string;
+  tofu_fingerprint?: string | null;
+  has_credential?: boolean;
+}
+
+function mapServerNode(node: ServerNodeDto): DaemonNodeEntry {
+  return {
+    id: node.id,
+    name: node.name,
+    endpointUrl: node.endpoint_url,
+    token: "",
+    tofuFingerprint: node.tofu_fingerprint ?? undefined,
+    hasCredential: Boolean(node.has_credential),
+    managed: true,
+  };
+}
+
+function buildNodeWsUrl(node: DaemonNodeEntry): string {
+  if (node.managed) {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const base = `${proto}//${window.location.host}/proxy/${encodeURIComponent(node.id)}/api/v2`;
+    const jwt = useAuthStore.getState().token;
+    return jwt ? `${base}?client_token=${encodeURIComponent(jwt)}` : base;
+  }
+  return node.token.trim()
+    ? `${node.endpointUrl}${node.endpointUrl.includes("?") ? "&" : "?"}token=${encodeURIComponent(node.token.trim())}`
+    : node.endpointUrl;
+}
+
 interface MfpState {
   nodes: DaemonNodeEntry[];
+  managedByServer: boolean;
+  nodesError: string | null;
   connections: Record<string, NodeConnection>;
   activeNodeId: string | null;
   connState: ConnectionState;
@@ -73,8 +108,9 @@ interface MfpState {
   instances: InstanceSummary[];
   lastCatalogSeq: number;
   discoveredRpcCount: number;
-  addNode: (node: Omit<DaemonNodeEntry, "id">) => DaemonNodeEntry;
-  removeNode: (id: string) => void;
+  loadServerNodes: () => Promise<void>;
+  addNode: (node: Omit<DaemonNodeEntry, "id">) => Promise<DaemonNodeEntry | null>;
+  removeNode: (id: string) => Promise<void>;
   setActiveNode: (id: string) => void;
   connectNode: (id: string) => Promise<void>;
   disconnectNode: (id: string) => void;
@@ -97,6 +133,8 @@ export const useMfpStore = create<MfpState>((set, get) => {
 
   return {
     nodes: loadNodes(),
+    managedByServer: false,
+    nodesError: null,
     connections: {},
     activeNodeId: null,
     connState: "disconnected",
@@ -106,7 +144,70 @@ export const useMfpStore = create<MfpState>((set, get) => {
     lastCatalogSeq: 0,
     discoveredRpcCount: 0,
 
-    addNode: (input) => {
+    loadServerNodes: async () => {
+      try {
+        const res = await fetch("/api/client/nodes", {
+          credentials: "same-origin",
+          headers: useAuthStore.getState().authHeaders(),
+        });
+        if (!res.ok) {
+          // If standalone Vite dev server (no backend) keep localStorage nodes.
+          if (res.status === 404 || res.status === 502 || res.status === 503) {
+            set({ managedByServer: false });
+          }
+          return;
+        }
+        const contentType = res.headers.get("content-type") ?? "";
+        if (!contentType.includes("application/json")) {
+          set({ managedByServer: false });
+          return;
+        }
+        const data = (await res.json()) as { nodes?: ServerNodeDto[] };
+        const serverNodes = (data.nodes ?? []).map(mapServerNode);
+        set({ nodes: serverNodes, managedByServer: true, nodesError: null });
+      } catch {
+        set({ managedByServer: false });
+      }
+    },
+
+    addNode: async (input) => {
+      set({ nodesError: null });
+      if (get().managedByServer) {
+        try {
+          const res = await fetch("/api/client/nodes", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              "Content-Type": "application/json",
+              ...useAuthStore.getState().authHeaders(),
+            },
+            body: JSON.stringify({
+              name: input.name,
+              endpoint_url: input.endpointUrl,
+              token: input.token.trim() || undefined,
+            }),
+          });
+          const data = (await res.json()) as {
+            node?: ServerNodeDto;
+            has_credential?: boolean;
+            error?: string;
+          };
+          if (!res.ok || !data.node) {
+            set({ nodesError: data.error ?? `HTTP ${res.status}` });
+            return null;
+          }
+          const entry = mapServerNode({
+            ...data.node,
+            has_credential: data.has_credential,
+          });
+          const next = [...get().nodes.filter((n) => n.id !== entry.id), entry];
+          set({ nodes: next });
+          return entry;
+        } catch (err) {
+          set({ nodesError: err instanceof Error ? err.message : String(err) });
+          return null;
+        }
+      }
       const entry: DaemonNodeEntry = {
         ...input,
         id: crypto.randomUUID(),
@@ -117,12 +218,32 @@ export const useMfpStore = create<MfpState>((set, get) => {
       return entry;
     },
 
-    removeNode: (id) => {
+    removeNode: async (id) => {
+      set({ nodesError: null });
+      if (get().managedByServer) {
+        try {
+          const res = await fetch(`/api/client/nodes/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+            credentials: "same-origin",
+            headers: useAuthStore.getState().authHeaders(),
+          });
+          if (!res.ok && res.status !== 404) {
+            const data = (await res.json().catch(() => ({}))) as { error?: string };
+            set({ nodesError: data.error ?? `HTTP ${res.status}` });
+            return;
+          }
+        } catch (err) {
+          set({ nodesError: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+      }
       get().connections[id]?.client?.close();
       const connections = { ...get().connections };
       delete connections[id];
       const next = get().nodes.filter((n) => n.id !== id);
-      saveNodes(next);
+      if (!get().managedByServer) {
+        saveNodes(next);
+      }
       const activeNodeId = get().activeNodeId === id ? null : get().activeNodeId;
       set({
         nodes: next,
@@ -150,9 +271,7 @@ export const useMfpStore = create<MfpState>((set, get) => {
       patchConnection(id, { connState: "connecting", connError: null, client: null });
 
       try {
-        const url = node.token.trim()
-          ? `${node.endpointUrl}${node.endpointUrl.includes("?") ? "&" : "?"}token=${encodeURIComponent(node.token.trim())}`
-          : node.endpointUrl;
+        const url = buildNodeWsUrl(node);
         const client = new MfpClient({
           url,
           autoReconnect: true,

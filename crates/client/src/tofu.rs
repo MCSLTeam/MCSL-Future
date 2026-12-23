@@ -27,9 +27,8 @@ pub struct TofuServerCertVerifier {
 }
 
 impl TofuServerCertVerifier {
-    #[allow(deprecated)]
     pub fn new(registry: Arc<NodeRegistry>, daemon_id: Uuid) -> Self {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         Self {
             registry,
             daemon_id,
@@ -97,10 +96,9 @@ impl ServerCertVerifier for TofuServerCertVerifier {
 }
 
 /// Build a `tokio-tungstenite` [`Connector::Rustls`] enforcing TOFU pinning for `daemon_id`.
-#[allow(deprecated)]
 pub fn build_tofu_connector(registry: Arc<NodeRegistry>, daemon_id: Uuid) -> Connector {
     let verifier = Arc::new(TofuServerCertVerifier::new(registry, daemon_id));
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .expect("default TLS protocol versions")

@@ -48,7 +48,9 @@ pub fn load_tls_acceptor(
     .with_no_client_auth()
     .with_single_cert(certs, key)
     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    // Advertise HTTP/1.1 so browsers/clients do not negotiate h2 over an HTTP/1.1 axum listener
+    // (and WebSocket Upgrade works reliably on every client).
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 

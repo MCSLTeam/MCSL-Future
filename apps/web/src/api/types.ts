@@ -70,6 +70,8 @@ export interface DaemonNodeEntry {
   endpointUrl: string;
   token: string;
   tofuFingerprint?: string;
+  hasCredential?: boolean;
+  managed?: boolean;
 }
 
 export interface MonitoringSnapshot {

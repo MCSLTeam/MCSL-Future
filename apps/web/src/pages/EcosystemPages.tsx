@@ -7,6 +7,7 @@ import { Badge, Button, Card, EmptyState, Input, Label } from "@mcslteam/mcsl-ui
 const CodeEditor = lazy(() => import("../components/CodeEditor.tsx"));
 
 import type { WebhookRecord } from "../api/types.ts";
+import { ExtensionFrame } from "../components/ExtensionFrame.tsx";
 import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 
@@ -16,6 +17,8 @@ interface RegistryEntryView {
     name: string;
     version: string;
     description?: string;
+    frontend_url?: string;
+    ui_entry_url?: string;
   };
   verified: boolean;
   categories: string[];
@@ -221,12 +224,13 @@ export function DownloadsPage() {
 type ExtensionTab = "installed" | "webhooks" | "automation" | "marketplace";
 
 export function ExtensionsPage() {
-  const { t } = useUiStore();
+  const { t, dark, locale } = useUiStore();
   const { client, connState } = useMfpStore();
   const [tab, setTab] = useState<ExtensionTab>("installed");
   const [hooks, setHooks] = useState<string[]>([]);
   const [webhooks, setWebhooks] = useState<WebhookRecord[]>([]);
   const [registryEntries, setRegistryEntries] = useState<RegistryEntryView[]>([]);
+  const [activeExtId, setActiveExtId] = useState<string | null>(null);
   const [url, setUrl] = useState("");
 
   // Automation rule state
@@ -466,21 +470,63 @@ export function ExtensionsPage() {
               <EmptyState message={t("extensions.marketplace_empty")} />
             </Card>
           ) : (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {registryEntries.map((entry) => (
-                <Card key={entry.manifest.id} className="space-y-2 p-5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold">{entry.manifest.name}</span>
-                    <Badge tone={entry.verified ? "success" : "neutral"}>
-                      v{entry.manifest.version}
-                    </Badge>
-                  </div>
-                  <div className="font-mono text-xs text-[var(--muted)]">{entry.manifest.id}</div>
-                  {entry.manifest.description && (
-                    <p className="text-sm text-[var(--muted)]">{entry.manifest.description}</p>
-                  )}
-                </Card>
-              ))}
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {registryEntries.map((entry) => {
+                  const uiUrl = entry.manifest.ui_entry_url ?? entry.manifest.frontend_url;
+                  const isOpen = activeExtId === entry.manifest.id;
+                  return (
+                    <Card key={entry.manifest.id} className="space-y-2 p-5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold">{entry.manifest.name}</span>
+                        <Badge tone={entry.verified ? "success" : "neutral"}>
+                          v{entry.manifest.version}
+                        </Badge>
+                      </div>
+                      <div className="font-mono text-xs text-[var(--muted)]">
+                        {entry.manifest.id}
+                      </div>
+                      {entry.manifest.description && (
+                        <p className="text-sm text-[var(--muted)]">{entry.manifest.description}</p>
+                      )}
+                      {uiUrl && (
+                        <div className="pt-1">
+                          <Button
+                            size="sm"
+                            variant={isOpen ? "primary" : "ghost"}
+                            onClick={() => setActiveExtId(isOpen ? null : entry.manifest.id)}
+                          >
+                            {t(isOpen ? "extensions.close_ui" : "extensions.open_ui")}
+                          </Button>
+                        </div>
+                      )}
+                    </Card>
+                  );
+                })}
+              </div>
+              {activeExtId &&
+                (() => {
+                  const selected = registryEntries.find((e) => e.manifest.id === activeExtId);
+                  const uiUrl = selected?.manifest.ui_entry_url ?? selected?.manifest.frontend_url;
+                  if (!selected || !uiUrl) return null;
+                  return (
+                    <Card className="space-y-3 p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold">{selected.manifest.name}</span>
+                        <Button size="sm" variant="ghost" onClick={() => setActiveExtId(null)}>
+                          {t("extensions.close_ui")}
+                        </Button>
+                      </div>
+                      <ExtensionFrame
+                        pluginId={selected.manifest.id}
+                        entryUrl={uiUrl}
+                        title={selected.manifest.name}
+                        theme={dark ? "dark" : "light"}
+                        locale={locale}
+                      />
+                    </Card>
+                  );
+                })()}
             </div>
           ))}
       </motion.div>

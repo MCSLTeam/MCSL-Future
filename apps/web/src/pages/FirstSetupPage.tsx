@@ -64,12 +64,14 @@ export function FirstSetupPage() {
     setFinishing(true);
     try {
       if (connect && endpoint.trim()) {
-        const node = addNode({
+        const node = await addNode({
           name: "Local Daemon",
           endpointUrl: endpoint.trim(),
           token: token.trim(),
         });
-        await connectNode(node.id);
+        if (node) {
+          await connectNode(node.id);
+        }
       }
     } finally {
       setFinishing(false);

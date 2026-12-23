@@ -14,6 +14,7 @@ import { InstanceDetailPage } from "./pages/InstanceDetailPage.tsx";
 import { InstancesPage } from "./pages/InstancesPage.tsx";
 import { HelpPage, SettingsPage } from "./pages/MetaPages.tsx";
 import { useAuthStore } from "./stores/authStore.ts";
+import { useMfpStore } from "./stores/mfpStore.ts";
 import { useUiStore } from "./stores/uiStore.ts";
 
 const queryClient = new QueryClient();
@@ -23,10 +24,17 @@ export function App() {
   const dark = useUiStore((s) => s.dark);
   const locale = useUiStore((s) => s.locale);
   const { checked, requireAuth, user, checkStatus } = useAuthStore();
+  const loadServerNodes = useMfpStore((s) => s.loadServerNodes);
 
   useEffect(() => {
     void checkStatus();
   }, [checkStatus]);
+
+  useEffect(() => {
+    if (checked && (!requireAuth || user)) {
+      void loadServerNodes();
+    }
+  }, [checked, requireAuth, user, loadServerNodes]);
 
   useEffect(() => {
     const root = document.documentElement;
