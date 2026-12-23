@@ -264,9 +264,35 @@ impl ProcessManager {
         Ok(snap)
     }
 
-    /// Gracefully stop a process (writes `stop\n` if attachable, then terminates).
+    /// Gracefully stop a process (writes `stop\n` if attachable and waits briefly before force-killing).
     pub fn stop(&self, instance_id: Uuid) -> Result<ProcessSnapshot, ProcessError> {
-        let _ = self.send_command(instance_id, "stop");
+        self.stop_with_timeout(instance_id, std::time::Duration::from_secs(10))
+    }
+
+    /// Gracefully stop a process with an explicit wait budget before escalating to `halt`.
+    pub fn stop_with_timeout(
+        &self,
+        instance_id: Uuid,
+        timeout: std::time::Duration,
+    ) -> Result<ProcessSnapshot, ProcessError> {
+        let can_send = self.send_command(instance_id, "stop").is_ok();
+        if can_send {
+            let deadline = std::time::Instant::now() + timeout;
+            while std::time::Instant::now() < deadline {
+                let snap = self.status(instance_id);
+                if matches!(
+                    snap.observed_state,
+                    ObservedProcessState::Stopped | ObservedProcessState::Crashed
+                ) {
+                    self.sessions
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .retain(|_, s| s.instance_id != instance_id);
+                    return Ok(snap);
+                }
+                thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
         self.halt(instance_id)
     }
 

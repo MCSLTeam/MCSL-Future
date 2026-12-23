@@ -125,7 +125,8 @@ export function InstanceDetailPage() {
   const termContainerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const consoleOpenRef = useRef(false);
+  const consoleSessionIdRef = useRef<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   async function loadProcess() {
     if (!client || !id) return;
@@ -139,12 +140,13 @@ export function InstanceDetailPage() {
     if (!client || !id || !termRef.current) return;
     const res = await client.request<{ lines: string[] }>("mcsl.instance.log.get", {
       instance_id: id,
-      limit: 200,
+      limit: 500,
     });
-    termRef.current.clear();
+    termRef.current.reset();
     for (const line of res.lines ?? []) {
       termRef.current.writeln(line);
     }
+    termRef.current.scrollToBottom();
   }
 
   async function loadDir(path = cwd) {
@@ -206,16 +208,22 @@ export function InstanceDetailPage() {
     void loadMeta();
     if (!client) return;
     let cancelled = false;
-    const pollMon = async () => {
+    const pollAll = async () => {
       try {
-        const snap = await client.request<MonitoringSnapshot>("mcsl.monitoring.current.get", {});
-        if (!cancelled) setMon(snap);
+        const [snap, procSnap] = await Promise.all([
+          client.request<MonitoringSnapshot>("mcsl.monitoring.current.get", {}),
+          client.request<ProcessSnapshot>("mcsl.instance.process.get", { instance_id: id }),
+        ]);
+        if (!cancelled) {
+          setMon(snap);
+          setProc(procSnap);
+        }
       } catch {
         // ignore transient errors
       }
     };
-    void pollMon();
-    const timer = window.setInterval(() => void pollMon(), 5000);
+    void pollAll();
+    const timer = window.setInterval(() => void pollAll(), 2000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -225,9 +233,14 @@ export function InstanceDetailPage() {
 
   useEffect(() => {
     if (tab !== "console" || !termContainerRef.current) return;
+    const container = termContainerRef.current;
     const term = new Terminal({
       convertEol: true,
+      scrollback: 5000,
+      cursorBlink: true,
       fontSize: 13,
+      lineHeight: 1.35,
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
       theme: {
         background: "#0a0a0a",
         foreground: "#e5e5e5",
@@ -236,23 +249,33 @@ export function InstanceDetailPage() {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.open(termContainerRef.current);
+    term.open(container);
     fit.fit();
     termRef.current = term;
     void loadLogs();
 
     const syncConsoleSize = () => {
-      fit.fit();
-      if (client && id && consoleOpenRef.current) {
+      if (container.clientWidth === 0 || container.clientHeight === 0) return;
+      try {
+        fit.fit();
+      } catch {
+        return;
+      }
+      const sid = consoleSessionIdRef.current;
+      if (client && sid) {
         void client
           .request("mcsl.instance.console.resize", {
-            instance_id: id,
+            session_id: sid,
             cols: term.cols,
             rows: term.rows,
           })
           .catch(() => {});
       }
     };
+
+    const ro =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => syncConsoleSize()) : null;
+    ro?.observe(container);
 
     let unsubLog: (() => void) | undefined;
     if (client && id) {
@@ -265,33 +288,68 @@ export function InstanceDetailPage() {
         }
       });
       void client.subscribe("mcsl.event.instance.log").catch(() => {});
-      void client
-        .request("mcsl.instance.console.open", {
-          instance_id: id,
-          cols: term.cols,
-          rows: term.rows,
-        })
-        .then(() => {
-          consoleOpenRef.current = true;
-        })
-        .catch(() => {
-          consoleOpenRef.current = false;
-        });
     }
 
     window.addEventListener("resize", syncConsoleSize);
     return () => {
       window.removeEventListener("resize", syncConsoleSize);
+      ro?.disconnect();
       unsubLog?.();
-      if (client && id && consoleOpenRef.current) {
-        consoleOpenRef.current = false;
-        void client.request("mcsl.instance.console.close", { instance_id: id }).catch(() => {});
+      const sid = consoleSessionIdRef.current;
+      consoleSessionIdRef.current = null;
+      if (client && sid) {
+        void client.request("mcsl.instance.console.close", { session_id: sid }).catch(() => {});
       }
       term.dispose();
       termRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, client, id]);
+
+  // Attach/detach console session using the daemon-issued session_id whenever the process becomes attachable.
+  useEffect(() => {
+    if (tab !== "console" || !client || !id) return;
+    if (!proc?.console_attachable || proc.log_only_after_restart) {
+      const sid = consoleSessionIdRef.current;
+      if (sid) {
+        consoleSessionIdRef.current = null;
+        void client.request("mcsl.instance.console.close", { session_id: sid }).catch(() => {});
+      }
+      return;
+    }
+    if (consoleSessionIdRef.current) return;
+    let cancelled = false;
+    const cols = termRef.current?.cols ?? 80;
+    const rows = termRef.current?.rows ?? 24;
+    void client
+      .request<{ session_id: string }>("mcsl.instance.console.open", {
+        instance_id: id,
+        cols,
+        rows,
+      })
+      .then((res) => {
+        if (cancelled) {
+          void client
+            .request("mcsl.instance.console.close", { session_id: res.session_id })
+            .catch(() => {});
+          return;
+        }
+        consoleSessionIdRef.current = res.session_id;
+        void client
+          .request("mcsl.instance.console.resize", {
+            session_id: res.session_id,
+            cols: termRef.current?.cols ?? cols,
+            rows: termRef.current?.rows ?? rows,
+          })
+          .catch(() => {});
+      })
+      .catch(() => {
+        consoleSessionIdRef.current = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, client, id, proc?.console_attachable, proc?.log_only_after_restart]);
 
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
@@ -310,21 +368,35 @@ export function InstanceDetailPage() {
   async function handleStart() {
     if (!client || !id) return;
     setPowerMenuOpen(false);
-    const payload = buildInstanceStartPayload(settingsMeta);
-    await client.request("mcsl.instance.start", {
-      instance_id: id,
-      ...payload,
-    });
-    await loadProcess();
-    await refreshInstances();
+    setActionError(null);
+    try {
+      const payload = buildInstanceStartPayload(settingsMeta);
+      await client.request("mcsl.instance.start", {
+        instance_id: id,
+        ...payload,
+      });
+      if (termRef.current) termRef.current.reset();
+      await loadProcess();
+      await refreshInstances();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   async function handleHalt(force = false) {
     if (!client || !id) return;
     setPowerMenuOpen(false);
-    await client.request("mcsl.instance.halt", { instance_id: id, force });
-    await loadProcess();
-    await refreshInstances();
+    setActionError(null);
+    try {
+      const method = force ? "mcsl.instance.halt" : "mcsl.instance.stop";
+      await client.request(method, { instance_id: id, force });
+      await loadProcess();
+      await refreshInstances();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+      await loadProcess();
+      await refreshInstances();
+    }
   }
 
   async function handleRestart() {
@@ -696,6 +768,7 @@ export function InstanceDetailPage() {
       />
 
       {/* WPF InstanceConsole/Window.xaml top navigation tabs */}
+      {actionError && <p className="text-xs text-rose-500">{actionError}</p>}
       <div className="flex flex-wrap gap-2 border-b border-[var(--border)] pb-2">
         {tabs.map(([tabId, label]) => (
           <Button
@@ -774,11 +847,11 @@ export function InstanceDetailPage() {
             </div>
 
             <Card
-              className={`overflow-hidden bg-neutral-950 p-2 ${consoleFullscreen ? "flex-1" : ""}`}
+              className={`overflow-hidden bg-neutral-950 p-2 ${consoleFullscreen ? "flex-1 min-h-0" : ""}`}
             >
               <div
                 ref={termContainerRef}
-                className={consoleFullscreen ? "h-full w-full" : "h-[460px] w-full"}
+                className={consoleFullscreen ? "h-full w-full" : "h-[380px] w-full sm:h-[420px]"}
               />
             </Card>
 

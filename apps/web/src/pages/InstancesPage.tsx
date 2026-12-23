@@ -90,6 +90,15 @@ export function InstancesPage() {
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
+  // Periodically refresh instance states so running/stopped/crashed stays accurate in real time.
+  useEffect(() => {
+    if (!client || connState !== "connected") return;
+    const timer = window.setInterval(() => {
+      void refreshInstances();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [client, connState, refreshInstances]);
+
   // Load persisted type / version metadata from mcsl.instance.settings.get
   useEffect(() => {
     if (!client || connState !== "connected" || instances.length === 0) return;
@@ -145,7 +154,8 @@ export function InstancesPage() {
   async function handleHalt(id: string, force = false) {
     if (!client) return;
     setOpenMenuId(null);
-    await client.request("mcsl.instance.halt", { instance_id: id, force }).catch(() => {});
+    const method = force ? "mcsl.instance.halt" : "mcsl.instance.stop";
+    await client.request(method, { instance_id: id, force }).catch(() => {});
     await refreshInstances();
   }
 

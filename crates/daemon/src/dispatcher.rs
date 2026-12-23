@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mcsl_core::domain::{DesiredState, InstanceRecord, OperationStatus, RuntimeKind};
+use mcsl_core::domain::{
+    DesiredState, InstanceRecord, ObservedProcessState, OperationStatus, RuntimeKind,
+};
 use mcsl_core::repository::{
     DaemonStore, InMemoryStore, InstanceRepository, OperationRepository, RepositoryError,
 };
@@ -177,6 +179,25 @@ impl DaemonState {
             }
         }
         self.auth.load_from_store(self.store.as_ref(), now_ms());
+
+        // Reconcile any stale running/starting/stopping state left in SQLite after a daemon restart.
+        for mut inst in InstanceRepository::list(self.store.as_ref()) {
+            let live = self.processes.status(inst.id).observed_state;
+            if matches!(
+                inst.observed_state,
+                ObservedProcessState::Starting
+                    | ObservedProcessState::Running
+                    | ObservedProcessState::Stopping
+                    | ObservedProcessState::OrphanedLogOnly
+            ) && live == ObservedProcessState::Stopped
+            {
+                let expected = inst.version;
+                inst.observed_state = ObservedProcessState::Stopped;
+                inst.desired_state = DesiredState::Stopped;
+                inst.updated_at_ms = now_ms();
+                let _ = InstanceRepository::update_cas(self.store.as_ref(), expected, inst);
+            }
+        }
         self
     }
 
@@ -2642,7 +2663,23 @@ fn dispatch_request_inner(
             )
         }
         "mcsl.instance.catalog.get" => {
-            let instances = InstanceRepository::list(state.store.as_ref());
+            let mut instances = InstanceRepository::list(state.store.as_ref());
+            for inst in &mut instances {
+                let live = state.processes.status(inst.id);
+                if live.observed_state != inst.observed_state {
+                    let expected = inst.version;
+                    inst.observed_state = live.observed_state;
+                    if live.observed_state == ObservedProcessState::Stopped {
+                        inst.desired_state = DesiredState::Stopped;
+                    }
+                    inst.updated_at_ms = now_ms();
+                    if let Ok(updated) =
+                        InstanceRepository::update_cas(state.store.as_ref(), expected, inst.clone())
+                    {
+                        *inst = updated;
+                    }
+                }
+            }
             ok_json(id, json!({ "instances": instances }))
         }
         "mcsl.instance.create" => {
@@ -2796,7 +2833,11 @@ fn dispatch_request_inner(
                     );
                 }
             };
-            let result = if req.method == "mcsl.instance.halt" {
+            let force = params
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(req.method == "mcsl.instance.halt");
+            let result = if force {
                 state.processes.halt(instance_id)
             } else {
                 state.processes.stop(instance_id)
@@ -2893,6 +2934,17 @@ fn dispatch_request_inner(
                 }
             };
             let snap = state.processes.status(instance_id);
+            if let Some(mut inst) = InstanceRepository::get(state.store.as_ref(), instance_id)
+                && inst.observed_state != snap.observed_state
+            {
+                let expected = inst.version;
+                inst.observed_state = snap.observed_state;
+                if snap.observed_state == ObservedProcessState::Stopped {
+                    inst.desired_state = DesiredState::Stopped;
+                }
+                inst.updated_at_ms = now_ms();
+                let _ = InstanceRepository::update_cas(state.store.as_ref(), expected, inst);
+            }
             ok_json(
                 id,
                 json!({
