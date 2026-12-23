@@ -84,3 +84,21 @@ main,
 *::-webkit-scrollbar-corner {
   background: transparent;
 }
+
+/* Window Controls Overlay (WCO) safe-area helpers for borderless desktop PWA */
+.wco-titlebar {
+  padding-left: env(titlebar-area-x, 0px);
+  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+  min-height: max(3.5rem, env(titlebar-area-height, 3.5rem));
+  -webkit-app-region: drag;
+}
+
+.wco-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+@media (display-mode: window-controls-overlay) {
+  body {
+    padding-top: env(titlebar-area-height, 0px);
+  }
+}

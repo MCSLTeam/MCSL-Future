@@ -9,15 +9,23 @@ license.workspace = true
 name = "mcsl"
 path = "src/main.rs"
 
+[features]
+default = []
+postgres = ["mcsl-core/postgres"]
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
 clap.workspace = true
+futures-util.workspace = true
 mcsl-client.workspace = true
 mcsl-core.workspace = true
 mcsl-daemon.workspace = true
 mcsl-protocol.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true

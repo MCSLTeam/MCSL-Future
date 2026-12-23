@@ -4,12 +4,17 @@ pub mod extension;
 pub mod manifest;
 pub mod provider;
 pub mod registry;
+pub mod signature;
 
 pub use extension::{ExtensionMount, FrontendExtension};
 pub use manifest::{PLUGIN_PROTOCOL_VERSION, PluginError, PluginManifest};
 pub use mcsl_protocol::PROTOCOL_VERSION;
 pub use provider::{DeclarativeProvider, ProviderField, ProviderKind};
 pub use registry::RegistryEntry;
+pub use signature::{
+    ExtensionSignature, SignatureError, TrustRoot, TrustRootStore, generate_keypair, sha256_hex,
+    sign_payload,
+};
 
 #[cfg(test)]
 mod tests {

@@ -6,8 +6,12 @@ rust-version.workspace = true
 license = "Apache-2.0"
 
 [dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
 mcsl-protocol.workspace = true
+rand_core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

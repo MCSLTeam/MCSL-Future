@@ -1,14 +1,75 @@
-import { ExternalLink, Languages, Palette, RotateCcw, Shield, Terminal } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { ExternalLink, Languages, LogOut, Palette, RotateCcw, Shield, Terminal, Trash2, UserPlus, Users } from "lucide-react";
 
 import { LOCALE_LABELS, SUPPORTED_LOCALES, type Locale } from "@mcslteam/mcsl-locales";
 import { PROTOCOL_VERSION } from "@mcslteam/mcsl-protocol-ts";
-import { Button, Card, ListBox, Select } from "@mcslteam/mcsl-ui-kit";
+import { Badge, Button, Card, Input, ListBox, Select } from "@mcslteam/mcsl-ui-kit";
 
+import { useAuthStore, type AuthUser, type UserRole } from "../stores/authStore.ts";
 import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 
 export function SettingsPage() {
   const { locale, dark, setLocale, setDark, setSetupDone, t } = useUiStore();
+  const { requireAuth, user, logout, authHeaders } = useAuthStore();
+  const isZh = locale === "zh-CN";
+  const isAdmin = user?.role === "admin";
+
+  const [users, setUsers] = useState<AuthUser[]>([]);
+  const [newUsername, setNewUsername] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newRole, setNewRole] = useState<UserRole>("operator");
+  const [userError, setUserError] = useState<string | null>(null);
+
+  const loadUsers = useCallback(async () => {
+    if (!requireAuth || !isAdmin) return;
+    const res = await fetch("/api/client/users", {
+      credentials: "same-origin",
+      headers: authHeaders(),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { users: AuthUser[] };
+      setUsers(data.users ?? []);
+    }
+  }, [requireAuth, isAdmin, authHeaders]);
+
+  useEffect(() => {
+    void loadUsers();
+  }, [loadUsers]);
+
+  async function handleCreateUser(e: React.FormEvent) {
+    e.preventDefault();
+    setUserError(null);
+    const res = await fetch("/api/client/users", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({ username: newUsername, password: newPassword, role: newRole }),
+    });
+    const data = (await res.json()) as { error?: string };
+    if (!res.ok) {
+      setUserError(data.error ?? `HTTP ${res.status}`);
+      return;
+    }
+    setNewUsername("");
+    setNewPassword("");
+    await loadUsers();
+  }
+
+  async function handleDeleteUser(id: string) {
+    setUserError(null);
+    const res = await fetch(`/api/client/users/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setUserError(data.error ?? `HTTP ${res.status}`);
+      return;
+    }
+    await loadUsers();
+  }
 
   return (
     <section className="space-y-6">
@@ -95,6 +156,84 @@ export function SettingsPage() {
             {t("settings.reset_setup")}
           </Button>
         </Card>
+
+        {requireAuth && user && (
+          <Card className="space-y-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <Users className="h-5 w-5 shrink-0 text-[var(--brand-text)]" />
+                <div>
+                  <div className="text-sm font-medium">
+                    {isZh ? "账号与权限 (RBAC)" : "Account & RBAC"}
+                  </div>
+                  <div className="text-xs text-[var(--muted)]">
+                    {user.username} · {user.role}
+                  </div>
+                </div>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => void logout()}>
+                <LogOut className="h-3.5 w-3.5" />
+                {isZh ? "退出登录" : "Sign out"}
+              </Button>
+            </div>
+
+            {isAdmin && (
+              <>
+                <form
+                  onSubmit={(e) => void handleCreateUser(e)}
+                  className="grid grid-cols-1 gap-2 sm:grid-cols-4"
+                >
+                  <Input
+                    value={newUsername}
+                    onChange={(e) => setNewUsername(e.target.value)}
+                    placeholder={isZh ? "用户名" : "Username"}
+                    required
+                  />
+                  <Input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder={isZh ? "密码 (≥8)" : "Password (≥8)"}
+                    required
+                  />
+                  <select
+                    value={newRole}
+                    onChange={(e) => setNewRole(e.target.value as UserRole)}
+                    className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm"
+                  >
+                    <option value="admin">admin</option>
+                    <option value="operator">operator</option>
+                    <option value="viewer">viewer</option>
+                  </select>
+                  <Button type="submit" size="sm" variant="primary">
+                    <UserPlus className="h-3.5 w-3.5" />
+                    {isZh ? "添加用户" : "Add User"}
+                  </Button>
+                </form>
+                {userError && <p className="text-xs text-rose-500">{userError}</p>}
+                <ul className="divide-y divide-[var(--border)]">
+                  {users.map((u) => (
+                    <li key={u.id} className="flex items-center justify-between py-2 text-sm">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium">{u.username}</span>
+                        <Badge tone={u.role === "admin" ? "primary" : "neutral"}>{u.role}</Badge>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        isIconOnly
+                        title={isZh ? "删除" : "Delete"}
+                        onClick={() => void handleDeleteUser(u.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </Card>
+        )}
       </div>
     </section>
   );

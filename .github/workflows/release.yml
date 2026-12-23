@@ -1,0 +1,102 @@
+name: Release Single Binary
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            bin: mcsl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+            bin: mcsl
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            bin: mcsl
+          - os: macos-13
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            bin: mcsl
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            bin: mcsl.exe
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Build embedded WebUI
+        run: |
+          pnpm install --frozen-lockfile --filter @mcslteam/mcsl-web...
+          pnpm --filter @mcslteam/mcsl-web build
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --bin mcsl --target ${{ matrix.target }}
+
+      - name: Package archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C target/${{ matrix.target }}/release -czf "dist/mcsl-${{ matrix.target }}.tar.gz" ${{ matrix.bin }}
+          sha256sum "dist/mcsl-${{ matrix.target }}.tar.gz" > "dist/mcsl-${{ matrix.target }}.tar.gz.sha256"
+
+      - name: Package archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}" -DestinationPath "dist/mcsl-${{ matrix.target }}.zip"
+          $hash = (Get-FileHash "dist/mcsl-${{ matrix.target }}.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  mcsl-${{ matrix.target }}.zip" | Set-Content "dist/mcsl-${{ matrix.target }}.zip.sha256"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mcsl-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

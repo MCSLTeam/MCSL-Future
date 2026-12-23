@@ -1,0 +1,19 @@
+{
+  "name": "MCServerLauncher Future",
+  "short_name": "MCSL Future",
+  "description": "Cross-platform Minecraft server launcher and distributed daemon management console.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "background_color": "#09090b",
+  "theme_color": "#22e8b5",
+  "icons": [
+    {
+      "src": "/logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

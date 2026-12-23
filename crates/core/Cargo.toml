@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+postgres = ["sea-orm/sqlx-postgres"]
+
 [dependencies]
 mcsl-protocol.workspace = true
 sea-orm.workspace = true

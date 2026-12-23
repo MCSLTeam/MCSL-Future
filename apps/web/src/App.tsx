@@ -4,6 +4,7 @@ import { MotionConfig } from "framer-motion";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 
 import { AppShell } from "./layout/AppShell.tsx";
+import { AuthGate } from "./pages/AuthGate.tsx";
 import { CreateInstancePage } from "./pages/CreateInstancePage.tsx";
 import { DaemonsPage } from "./pages/DaemonsPage.tsx";
 import { DownloadsPage, ExtensionsPage } from "./pages/EcosystemPages.tsx";
@@ -12,6 +13,7 @@ import { HomePage } from "./pages/HomePage.tsx";
 import { InstanceDetailPage } from "./pages/InstanceDetailPage.tsx";
 import { InstancesPage } from "./pages/InstancesPage.tsx";
 import { HelpPage, SettingsPage } from "./pages/MetaPages.tsx";
+import { useAuthStore } from "./stores/authStore.ts";
 import { useUiStore } from "./stores/uiStore.ts";
 
 const queryClient = new QueryClient();
@@ -20,6 +22,11 @@ export function App() {
   const setupDone = useUiStore((s) => s.setupDone);
   const dark = useUiStore((s) => s.dark);
   const locale = useUiStore((s) => s.locale);
+  const { checked, requireAuth, user, checkStatus } = useAuthStore();
+
+  useEffect(() => {
+    void checkStatus();
+  }, [checkStatus]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -30,6 +37,16 @@ export function App() {
   useEffect(() => {
     document.documentElement.lang = locale;
   }, [locale]);
+
+  if (checked && requireAuth && !user) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <QueryClientProvider client={queryClient}>
+          <AuthGate />
+        </QueryClientProvider>
+      </MotionConfig>
+    );
+  }
 
   if (!setupDone) {
     return (

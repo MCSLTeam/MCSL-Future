@@ -149,12 +149,13 @@ impl DaemonState {
         self
     }
 
-    /// Load persisted workflows and webhooks from the backing store KV table.
+    /// Load persisted workflows, webhooks, and active access tokens from the backing store KV table.
     pub fn load_persisted_state(self) -> Self {
         self.workflows.load_from_store(self.store.as_ref());
         if let Some(raw) = self.store.get_kv("webhooks") {
             self.webhooks.load_json(&raw);
         }
+        self.auth.load_from_store(self.store.as_ref(), now_ms());
         self
     }
 

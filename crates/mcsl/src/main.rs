@@ -2,14 +2,19 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axum::Router;
 use clap::Parser;
+use mcsl_client::auth::ClientAuth;
 use mcsl_client::registry::{DaemonNode, NodeRegistry};
 use mcsl_client::server::{ClientState, build_router as build_client_router};
+use mcsl_client::tls::{TlsListener, load_tls_acceptor};
+use mcsl_client::vault::CredentialVault;
 use mcsl_core::repository::DaemonStore;
 use mcsl_core::sql_store::SqliteStore;
 use mcsl_daemon::dispatcher::{DaemonState, spawn_background_tasks};
 use mcsl_daemon::server::build_router as build_daemon_router;
 use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
 #[derive(Debug, Parser)]
@@ -35,13 +40,29 @@ struct Cli {
     #[arg(long, default_value = "127.0.0.1:11451")]
     client_addr: SocketAddr,
 
-    /// Root data directory for SQLite database, node registry, backups, and ScopedFs
+    /// Root data directory for SQLite database, node registry, vault, users, and ScopedFs
     #[arg(long, default_value = "./data")]
     data_dir: PathBuf,
 
-    /// Disable authentication on /api/v2 (local debugging only)
+    /// Disable authentication on /api/v2 and /api/client/* (local debugging only)
     #[arg(long)]
     no_auth: bool,
+
+    /// Optional PEM certificate chain for built-in TLS (HTTPS/WSS) on mcsl-client (and daemon if unset)
+    #[arg(long, requires = "tls_key")]
+    tls_cert: Option<PathBuf>,
+
+    /// Optional PEM private key for built-in TLS on mcsl-client (and daemon if unset)
+    #[arg(long, requires = "tls_cert")]
+    tls_key: Option<PathBuf>,
+
+    /// Optional separate PEM certificate chain for mcsl-daemon (/api/v2 WSS)
+    #[arg(long, requires = "daemon_tls_key")]
+    daemon_tls_cert: Option<PathBuf>,
+
+    /// Optional separate PEM private key for mcsl-daemon (/api/v2 WSS)
+    #[arg(long, requires = "daemon_tls_cert")]
+    daemon_tls_key: Option<PathBuf>,
 }
 
 fn load_or_create_root_token(store: &dyn DaemonStore, data_dir: &Path) -> anyhow::Result<String> {
@@ -90,16 +111,42 @@ fn load_or_create_node_id(store: &dyn DaemonStore) -> Uuid {
     id
 }
 
-async fn shutdown_signal(daemon_state: Arc<DaemonState>) {
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {
-            tracing::info!("ctrl-c shutdown signal received");
-            daemon_state.shutdown_tx.send_replace(true);
+async fn shutdown_signal(daemon_state: Option<Arc<DaemonState>>) {
+    match daemon_state {
+        Some(ds) => {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    tracing::info!("ctrl-c shutdown signal received");
+                    ds.shutdown_tx.send_replace(true);
+                }
+                _ = ds.wait_for_shutdown() => {
+                    tracing::info!("RPC graceful shutdown requested");
+                }
+            }
         }
-        _ = daemon_state.wait_for_shutdown() => {
-            tracing::info!("RPC graceful shutdown requested");
+        None => {
+            let _ = tokio::signal::ctrl_c().await;
+            tracing::info!("ctrl-c shutdown signal received");
         }
     }
+}
+
+async fn serve_router(
+    listener: TcpListener,
+    router: Router,
+    tls: Option<TlsAcceptor>,
+    daemon_state: Option<Arc<DaemonState>>,
+) -> anyhow::Result<()> {
+    if let Some(acceptor) = tls {
+        axum::serve(TlsListener::new(listener, acceptor), router)
+            .with_graceful_shutdown(shutdown_signal(daemon_state))
+            .await?;
+    } else {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(shutdown_signal(daemon_state))
+            .await?;
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -113,8 +160,17 @@ async fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&cli.data_dir)?;
     let abs_data_dir = std::fs::canonicalize(&cli.data_dir)?;
 
-    let mut daemon_builder = DaemonState::new().with_data_root(&abs_data_dir)?;
-    if run_daemon {
+    let client_tls = match (&cli.tls_cert, &cli.tls_key) {
+        (Some(cert), Some(key)) => Some(load_tls_acceptor(cert, key)?),
+        _ => None,
+    };
+    let daemon_tls = match (&cli.daemon_tls_cert, &cli.daemon_tls_key) {
+        (Some(cert), Some(key)) => Some(load_tls_acceptor(cert, key)?),
+        _ => client_tls.clone(),
+    };
+
+    let daemon_state: Option<Arc<DaemonState>> = if run_daemon {
+        let mut daemon_builder = DaemonState::new().with_data_root(&abs_data_dir)?;
         let db_path = abs_data_dir.join("mcsl.db");
         let db_url = format!("sqlite://{}?mode=rwc", db_path.display());
         let sqlite = Arc::new(SqliteStore::open(&db_url)?);
@@ -129,23 +185,36 @@ async fn main() -> anyhow::Result<()> {
                 load_or_create_root_token(daemon_builder.store.as_ref(), &abs_data_dir)?;
             daemon_builder = daemon_builder.with_root_token(root_token);
         }
-    }
-    let daemon_state = Arc::new(daemon_builder);
+        let state = Arc::new(daemon_builder);
+        spawn_background_tasks(Arc::clone(&state));
+        Some(state)
+    } else {
+        None
+    };
 
-    let registry = Arc::new(NodeRegistry::open(abs_data_dir.join("nodes.json"))?);
-    let client_state = Arc::new(ClientState::with_registry(registry));
+    let client_state: Option<Arc<ClientState>> = if run_client {
+        let registry = Arc::new(NodeRegistry::open(abs_data_dir.join("nodes.json"))?);
+        let auth = Arc::new(ClientAuth::open(&abs_data_dir, !cli.no_auth)?);
+        let vault = Arc::new(CredentialVault::open(&abs_data_dir)?);
+        let state = Arc::new(ClientState::with_components(registry, auth, vault));
 
-    if run_daemon && run_client {
-        client_state.registry.upsert(DaemonNode::new(
-            daemon_state.node_id,
-            "local",
-            format!("ws://{}/api/v2", cli.daemon_addr),
-        ));
-    }
-
-    if run_daemon {
-        spawn_background_tasks(Arc::clone(&daemon_state));
-    }
+        if let Some(ds) = &daemon_state {
+            let scheme = if daemon_tls.is_some() { "wss" } else { "ws" };
+            state.registry.upsert(DaemonNode::new(
+                ds.node_id,
+                "local",
+                format!("{scheme}://{}/api/v2", cli.daemon_addr),
+            ));
+            if !cli.no_auth
+                && let Some(root_tok) = ds.store.get_kv("root_token")
+            {
+                let _ = state.vault.set(ds.node_id, &root_tok);
+            }
+        }
+        Some(state)
+    } else {
+        None
+    };
 
     tracing::info!(
         protocol = mcsl_protocol::PROTOCOL_VERSION,
@@ -155,44 +224,56 @@ async fn main() -> anyhow::Result<()> {
         client_addr = %cli.client_addr,
         data_dir = %abs_data_dir.display(),
         auth_enabled = !cli.no_auth,
+        client_tls = client_tls.is_some(),
+        daemon_tls = daemon_tls.is_some(),
         "starting mcsl"
     );
 
-    match (run_daemon, run_client) {
-        (true, false) => {
+    match (daemon_state.clone(), client_state) {
+        (Some(ds), None) => {
             let listener = TcpListener::bind(cli.daemon_addr).await?;
             tracing::info!(addr = %cli.daemon_addr, "mcsl-daemon listening");
-            axum::serve(listener, build_daemon_router(Arc::clone(&daemon_state)))
-                .with_graceful_shutdown(shutdown_signal(Arc::clone(&daemon_state)))
-                .await?;
+            serve_router(
+                listener,
+                build_daemon_router(Arc::clone(&ds)),
+                daemon_tls,
+                Some(ds),
+            )
+            .await?;
         }
-        (false, true) => {
+        (None, Some(cs)) => {
             let listener = TcpListener::bind(cli.client_addr).await?;
             tracing::info!(addr = %cli.client_addr, "mcsl-client listening");
-            axum::serve(listener, build_client_router(client_state))
-                .with_graceful_shutdown(shutdown_signal(Arc::clone(&daemon_state)))
-                .await?;
+            serve_router(listener, build_client_router(cs), client_tls, None).await?;
         }
-        (true, true) => {
+        (Some(ds), Some(cs)) => {
             let daemon_listener = TcpListener::bind(cli.daemon_addr).await?;
             let client_listener = TcpListener::bind(cli.client_addr).await?;
             tracing::info!(addr = %cli.daemon_addr, "mcsl-daemon listening");
             tracing::info!(addr = %cli.client_addr, "mcsl-client listening");
 
-            let daemon_task = axum::serve(
+            let daemon_task = serve_router(
                 daemon_listener,
-                build_daemon_router(Arc::clone(&daemon_state)),
-            )
-            .with_graceful_shutdown(shutdown_signal(Arc::clone(&daemon_state)));
-            let client_task = axum::serve(client_listener, build_client_router(client_state))
-                .with_graceful_shutdown(shutdown_signal(Arc::clone(&daemon_state)));
-
+                build_daemon_router(Arc::clone(&ds)),
+                daemon_tls,
+                Some(Arc::clone(&ds)),
+            );
+            let client_task = serve_router(
+                client_listener,
+                build_client_router(cs),
+                client_tls,
+                Some(ds),
+            );
             tokio::try_join!(daemon_task, client_task)?;
         }
-        (false, false) => unreachable!("conflicts_with prevents both flags being false"),
+        (None, None) => unreachable!("conflicts_with prevents both flags being false"),
     }
 
-    daemon_state.processes.shutdown_all();
-    daemon_state.plugins.shutdown_all();
+    if let Some(ds) = daemon_state {
+        ds.auth
+            .save_to_store(ds.store.as_ref(), mcsl_daemon::dispatcher::now_ms());
+        ds.processes.shutdown_all();
+        ds.plugins.shutdown_all();
+    }
     Ok(())
 }
