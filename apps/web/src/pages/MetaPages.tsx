@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Bell,
+  Download,
   ExternalLink,
   Languages,
   LogOut,
@@ -33,6 +34,7 @@ import {
 
 import type { WebhookRecord } from "../api/types.ts";
 import { McslLogo } from "../components/McslLogo.tsx";
+import { getDownloadProviders } from "../providers/downloadProviders.ts";
 import { useAuthStore, type AuthUser, type UserRole } from "../stores/authStore.ts";
 import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
@@ -53,8 +55,18 @@ const AUTOMATION_ACTIONS = [
 ] as const;
 
 export function SettingsPage() {
-  const { locale, dark, setLocale, setDark, setSetupDone, t } = useUiStore();
+  const {
+    locale,
+    themeMode,
+    defaultDownloadProvider,
+    setLocale,
+    setThemeMode,
+    setDefaultDownloadProvider,
+    setSetupDone,
+    t,
+  } = useUiStore();
   const isZh = locale === "zh-CN";
+  const downloadProviders = getDownloadProviders();
   const { requireAuth, user, logout, authHeaders } = useAuthStore();
   const { client, connState, instances } = useMfpStore();
   const isAdmin = user?.role === "admin";
@@ -269,18 +281,64 @@ export function SettingsPage() {
           <div className="flex shrink-0 gap-2">
             <Button
               size="sm"
-              variant={!dark ? "primary" : "secondary"}
-              onClick={() => setDark(false)}
+              variant={themeMode === "light" ? "primary" : "secondary"}
+              onClick={() => setThemeMode("light")}
             >
               {t("settings.theme.light")}
             </Button>
             <Button
               size="sm"
-              variant={dark ? "primary" : "secondary"}
-              onClick={() => setDark(true)}
+              variant={themeMode === "dark" ? "primary" : "secondary"}
+              onClick={() => setThemeMode("dark")}
             >
               {t("settings.theme.dark")}
             </Button>
+            <Button
+              size="sm"
+              variant={themeMode === "system" ? "primary" : "secondary"}
+              onClick={() => setThemeMode("system")}
+            >
+              {isZh ? "跟随系统" : "System"}
+            </Button>
+          </div>
+        </Card>
+
+        <Card className="flex-row flex-wrap items-center justify-between gap-4 p-5">
+          <div className="flex min-w-0 items-center gap-3">
+            <Download className="h-5 w-5 shrink-0 text-[var(--brand-text)]" />
+            <div className="min-w-0">
+              <div className="text-sm font-medium">
+                {isZh ? "默认下载源" : "Default Download Provider"}
+              </div>
+              <div className="text-xs text-[var(--muted)]">
+                {isZh
+                  ? "打开资源下载页面时默认选中的核心镜像源。"
+                  : "Mirror selected by default when opening the Downloads browser."}
+              </div>
+            </div>
+          </div>
+          <div className="w-44 shrink-0">
+            <Select
+              fullWidth
+              selectedKey={defaultDownloadProvider}
+              onSelectionChange={(key) => {
+                if (key) setDefaultDownloadProvider(String(key));
+              }}
+            >
+              <Select.Trigger>
+                <Select.Value />
+                <Select.Indicator />
+              </Select.Trigger>
+              <Select.Popover>
+                <ListBox>
+                  {downloadProviders.map((p) => (
+                    <ListBox.Item key={p.id} id={p.id} textValue={p.displayName}>
+                      {p.displayName}
+                    </ListBox.Item>
+                  ))}
+                </ListBox>
+              </Select.Popover>
+            </Select>
           </div>
         </Card>
       </div>
@@ -635,15 +693,35 @@ export function HelpPage() {
             <span className="text-sm font-medium">{t("help.cla")}</span>
           </div>
           <p className="text-sm text-[var(--muted)]">{t("help.license")}</p>
-          <a
-            href="https://github.com/MCSLTeam/MCServerLauncher-Future/blob/master/CLA.md"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-sm font-medium text-[var(--brand-text)] hover:underline"
-          >
-            <span>{t("help.cla")}</span>
-            <ExternalLink className="h-3.5 w-3.5" />
-          </a>
+          <div className="flex flex-wrap gap-4 pt-1">
+            <a
+              href="https://github.com/MCSLTeam/MCSL-Future"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-sm font-medium text-[var(--brand-text)] hover:underline"
+            >
+              <span>GitHub</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <a
+              href="https://github.com/MCSLTeam/MCSL-Future/issues"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-sm font-medium text-[var(--brand-text)] hover:underline"
+            >
+              <span>Issues</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <a
+              href="https://github.com/MCSLTeam/MCServerLauncher-Future/blob/master/CLA.md"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-sm font-medium text-[var(--brand-text)] hover:underline"
+            >
+              <span>{t("help.cla")}</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
         </Card>
       </div>
     </section>

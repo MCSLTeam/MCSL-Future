@@ -4,6 +4,7 @@ import {
   CheckSquare,
   Edit2,
   KeyRound,
+  Laptop,
   Monitor,
   MoreVertical,
   Plus,
@@ -112,6 +113,15 @@ export function DaemonsPage() {
   const [ttlSeconds, setTtlSeconds] = useState("3600");
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
   const [issueError, setIssueError] = useState<string | null>(null);
+
+  // Connection error detail & delete confirmation modals
+  const [errorModalNode, setErrorModalNode] = useState<{
+    id: string;
+    name: string;
+    endpointUrl: string;
+    error: string;
+  } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DaemonNodeEntry | null>(null);
 
   // Poll live telemetry (CPU / Memory / Drive / OS / Version) for every connected node.
   useEffect(() => {
@@ -365,8 +375,10 @@ export function DaemonsPage() {
                           </Checkbox.Content>
                         </Checkbox>
                       )}
-                      {info?.os ? (
+                      {info?.os === "windows" ? (
                         <Monitor className="h-5 w-5 shrink-0 text-[var(--brand-text)]" />
+                      ) : info?.os === "macos" || info?.os === "darwin" ? (
+                        <Laptop className="h-5 w-5 shrink-0 text-[var(--brand-text)]" />
                       ) : (
                         <Server className="h-5 w-5 shrink-0 text-[var(--brand-text)]" />
                       )}
@@ -376,9 +388,37 @@ export function DaemonsPage() {
                       {isConnected ? (
                         <Badge tone="success">{t("status.connected")}</Badge>
                       ) : nodeState === "reconnecting" ? (
-                        <Badge tone="warning">{t("status.reconnecting")}</Badge>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setErrorModalNode({
+                              id: node.id,
+                              name: node.name,
+                              endpointUrl: node.endpointUrl,
+                              error:
+                                nodeConn?.connError ||
+                                (isZh ? "正在尝试重新连接..." : "Reconnecting to daemon..."),
+                            })
+                          }
+                        >
+                          <Badge tone="warning">{t("status.reconnecting")}</Badge>
+                        </button>
                       ) : (
-                        <Badge tone="neutral">{t("status.disconnected")}</Badge>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setErrorModalNode({
+                              id: node.id,
+                              name: node.name,
+                              endpointUrl: node.endpointUrl,
+                              error:
+                                nodeConn?.connError ||
+                                (isZh ? "节点当前处于离线状态。" : "Daemon node is disconnected."),
+                            })
+                          }
+                        >
+                          <Badge tone="neutral">{t("status.disconnected")}</Badge>
+                        </button>
                       )}
                     </div>
                   </div>
@@ -478,7 +518,7 @@ export function DaemonsPage() {
                               type="button"
                               onClick={() => {
                                 setOpenMenuId(null);
-                                void removeNode(node.id);
+                                setDeleteTarget(node);
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-rose-500 hover:bg-rose-500/10"
                             >
@@ -605,6 +645,84 @@ export function DaemonsPage() {
                   </Button>
                 </Modal.Footer>
               </form>
+            </Modal.Dialog>
+          </Modal.Container>
+        </Modal.Backdrop>
+      </Modal>
+
+      {/* Connection Error Details Modal */}
+      <Modal
+        isOpen={errorModalNode !== null}
+        onOpenChange={(open) => !open && setErrorModalNode(null)}
+      >
+        <Modal.Backdrop>
+          <Modal.Container>
+            <Modal.Dialog>
+              <Modal.Header>
+                <Modal.Heading>
+                  {isZh ? "节点连接详情" : "Connection Details"} · {errorModalNode?.name}
+                </Modal.Heading>
+              </Modal.Header>
+              <Modal.Body className="space-y-3 text-sm">
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 font-mono text-xs">
+                  {errorModalNode?.endpointUrl}
+                </div>
+                <p className="break-words text-xs text-rose-500">{errorModalNode?.error}</p>
+              </Modal.Body>
+              <Modal.Footer>
+                <Button variant="ghost" onClick={() => setErrorModalNode(null)}>
+                  {t("action.cancel")}
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    if (errorModalNode) void connectNode(errorModalNode.id);
+                    setErrorModalNode(null);
+                  }}
+                >
+                  <Wifi className="h-3.5 w-3.5" />
+                  {t("action.connect")}
+                </Button>
+              </Modal.Footer>
+            </Modal.Dialog>
+          </Modal.Container>
+        </Modal.Backdrop>
+      </Modal>
+
+      {/* Two-step Delete Confirmation Modal */}
+      <Modal
+        isOpen={deleteTarget !== null}
+        onOpenChange={(open) => !open && setDeleteTarget(null)}
+      >
+        <Modal.Backdrop>
+          <Modal.Container>
+            <Modal.Dialog>
+              <Modal.Header>
+                <Modal.Heading>{isZh ? "确认删除节点" : "Delete Daemon Node"}</Modal.Heading>
+              </Modal.Header>
+              <Modal.Body>
+                <p className="text-sm text-[var(--muted)]">
+                  {isZh
+                    ? `确定要移除节点「${deleteTarget?.name ?? ""}」吗？不会删除远程服务器文件。`
+                    : `Remove node "${deleteTarget?.name ?? ""}"? Remote server files will not be deleted.`}
+                </p>
+              </Modal.Body>
+              <Modal.Footer>
+                <Button variant="ghost" onClick={() => setDeleteTarget(null)}>
+                  {t("action.cancel")}
+                </Button>
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    const target = deleteTarget;
+                    setDeleteTarget(null);
+                    if (target) void removeNode(target.id);
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {t("action.delete")}
+                </Button>
+              </Modal.Footer>
             </Modal.Dialog>
           </Modal.Container>
         </Modal.Backdrop>

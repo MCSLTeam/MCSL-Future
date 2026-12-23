@@ -23,6 +23,8 @@ const queryClient = new QueryClient();
 export function App() {
   const setupDone = useUiStore((s) => s.setupDone);
   const dark = useUiStore((s) => s.dark);
+  const themeMode = useUiStore((s) => s.themeMode);
+  const setThemeMode = useUiStore((s) => s.setThemeMode);
   const locale = useUiStore((s) => s.locale);
   const { checked, requireAuth, user, checkStatus } = useAuthStore();
   const loadServerNodes = useMfpStore((s) => s.loadServerNodes);
@@ -45,6 +47,14 @@ export function App() {
     root.classList.toggle("dark", dark);
     root.setAttribute("data-theme", dark ? "dark" : "light");
   }, [dark]);
+
+  useEffect(() => {
+    if (themeMode !== "system" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => setThemeMode("system");
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, [themeMode, setThemeMode]);
 
   useEffect(() => {
     document.documentElement.lang = locale;

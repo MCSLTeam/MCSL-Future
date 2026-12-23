@@ -44,12 +44,16 @@ interface DownloadTask {
 }
 
 export function DownloadsPage() {
-  const { locale, t } = useUiStore();
+  const { locale, defaultDownloadProvider, t } = useUiStore();
   const isZh = locale === "zh-CN";
-  const { client, connState } = useMfpStore();
+  const { client, connState, instances } = useMfpStore();
 
   const providers = getDownloadProviders();
-  const [providerId, setProviderId] = useState<string>(providers[0]?.id ?? "fastmirror");
+  const initialProvider = getDownloadProvider(defaultDownloadProvider)
+    ? defaultDownloadProvider
+    : (providers[0]?.id ?? "fastmirror");
+  const [providerId, setProviderId] = useState<string>(initialProvider);
+  const [targetDir, setTargetDir] = useState<string>("downloads");
   const [search, setSearch] = useState("");
   const [cores, setCores] = useState<CoreSummary[]>([]);
   const [loadingCores, setLoadingCores] = useState(false);
@@ -162,15 +166,15 @@ export function DownloadsPage() {
         build.downloadUrl ??
         (await activeProvider.resolveDownloadUrl?.(selectedCore, build, selectedVersion));
       if (!dlUrl) throw new Error("No download URL available for this build");
+      const destination =
+        targetDir === "downloads"
+          ? `downloads/${build.filename}`
+          : `instances/${targetDir}/${build.filename}`;
       await client.request("mcsl.download.create", {
         url: dlUrl,
-        destination: `downloads/${build.filename}`,
+        destination,
       });
-      setQueueNotice(
-        isZh
-          ? `已加入下载队列：downloads/${build.filename}`
-          : `Queued: downloads/${build.filename}`,
-      );
+      setQueueNotice(isZh ? `已加入下载队列：${destination}` : `Queued: ${destination}`);
       await refreshTasks();
     } catch (err) {
       setMirrorError(err instanceof Error ? err.message : String(err));
@@ -378,6 +382,38 @@ export function DownloadsPage() {
                       {versions.map((v) => (
                         <ListBox.Item key={v} id={v} textValue={v}>
                           {v}
+                        </ListBox.Item>
+                      ))}
+                    </ListBox>
+                  </Select.Popover>
+                </Select>
+              </div>
+            )}
+
+            {selectedCore && instances.length > 0 && (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-medium">
+                  {isZh ? "下载保存位置" : "Destination"}
+                </Label>
+                <Select
+                  fullWidth
+                  selectedKey={targetDir}
+                  onSelectionChange={(key) => {
+                    if (key) setTargetDir(String(key));
+                  }}
+                >
+                  <Select.Trigger>
+                    <Select.Value />
+                    <Select.Indicator />
+                  </Select.Trigger>
+                  <Select.Popover>
+                    <ListBox>
+                      <ListBox.Item key="downloads" id="downloads" textValue="downloads/">
+                        {isZh ? "全局下载目录 (downloads/)" : "Global Downloads (downloads/)"}
+                      </ListBox.Item>
+                      {instances.map((inst) => (
+                        <ListBox.Item key={inst.id} id={inst.id} textValue={inst.name}>
+                          {isZh ? `实例：${inst.name}` : `Instance: ${inst.name}`}
                         </ListBox.Item>
                       ))}
                     </ListBox>

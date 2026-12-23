@@ -177,7 +177,8 @@ export function BoardTab({
           { limit: 30 },
         );
         if (!cancelled && Array.isArray(res.samples)) {
-          setHistory(res.samples);
+          // Daemon returns newest-first; reverse so sparkline reads left (oldest) -> right (latest).
+          setHistory([...res.samples].reverse());
         }
       } catch {
         // ignore

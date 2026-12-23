@@ -9,8 +9,21 @@ import type { AuditEntry, MonitoringSnapshot, OperationRecord } from "../api/typ
 import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 
+function formatUptime(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(totalSec / 86400);
+  const h = Math.floor((totalSec % 86400) / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
 export function HomePage() {
-  const { t } = useUiStore();
+  const { locale, t } = useUiStore();
+  const isZh = locale === "zh-CN";
   const { client, connState, nodes, instances } = useMfpStore();
   const [mon, setMon] = useState<MonitoringSnapshot | null>(null);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
@@ -41,7 +54,7 @@ export function HomePage() {
   }, [client, connState]);
 
   const runningCount = instances.filter((i) => i.observed_state === "running").length;
-  const uptimeText = mon ? `${Math.floor(mon.uptime_ms / 1000)}s` : "-";
+  const uptimeText = mon ? formatUptime(mon.uptime_ms) : "-";
 
   return (
     <section className="space-y-6">
@@ -85,39 +98,46 @@ export function HomePage() {
         </div>
       </Card>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Card className="p-5">
-          <h2 className="text-sm font-semibold">{t("home.audit.title")}</h2>
-          {audit.length === 0 ? (
-            <EmptyState message={t("home.audit.empty")} />
-          ) : (
-            <ul className="mt-3 divide-y divide-[var(--border)] text-xs">
-              {audit.map((entry) => (
-                <li key={entry.id} className="flex items-center justify-between py-2">
-                  <span className="font-mono">{entry.action}</span>
-                  <span className="text-[var(--muted)]">{entry.principal}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card>
+      <details className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <summary className="cursor-pointer text-xs font-medium text-[var(--muted)]">
+          {isZh
+            ? "高级：审计日志与后台操作记录"
+            : "Advanced: Audit Log & Recent Operations"}
+        </summary>
+        <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="rounded-xl border border-[var(--border)] p-4">
+            <h2 className="text-sm font-semibold">{t("home.audit.title")}</h2>
+            {audit.length === 0 ? (
+              <EmptyState message={t("home.audit.empty")} />
+            ) : (
+              <ul className="mt-3 divide-y divide-[var(--border)] text-xs">
+                {audit.map((entry) => (
+                  <li key={entry.id} className="flex items-center justify-between py-2">
+                    <span className="font-mono">{entry.action}</span>
+                    <span className="text-[var(--muted)]">{entry.principal}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
 
-        <Card className="p-5">
-          <h2 className="text-sm font-semibold">{t("home.ops.title")}</h2>
-          {ops.length === 0 ? (
-            <EmptyState message={t("home.ops.empty")} />
-          ) : (
-            <ul className="mt-3 divide-y divide-[var(--border)] text-xs">
-              {ops.map((op) => (
-                <li key={op.id} className="flex items-center justify-between py-2">
-                  <span>{op.kind}</span>
-                  <span className="text-[var(--muted)]">{op.status}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card>
-      </div>
+          <div className="rounded-xl border border-[var(--border)] p-4">
+            <h2 className="text-sm font-semibold">{t("home.ops.title")}</h2>
+            {ops.length === 0 ? (
+              <EmptyState message={t("home.ops.empty")} />
+            ) : (
+              <ul className="mt-3 divide-y divide-[var(--border)] text-xs">
+                {ops.map((op) => (
+                  <li key={op.id} className="flex items-center justify-between py-2">
+                    <span>{op.kind}</span>
+                    <span className="text-[var(--muted)]">{op.status}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </details>
     </section>
   );
 }
