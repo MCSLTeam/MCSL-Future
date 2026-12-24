@@ -41,7 +41,13 @@ const AIKAR_FLAGS =
 
 export function CreateInstancePage() {
   const navigate = useNavigate();
-  const { locale, t } = useUiStore();
+  const {
+    locale,
+    defaultAutoEula,
+    defaultOfflineMode,
+    useLoaderMirrors,
+    t,
+  } = useUiStore();
   const isZh = locale === "zh-CN";
   const { client, connState, refreshInstances } = useMfpStore();
 
@@ -55,7 +61,8 @@ export function CreateInstancePage() {
   const [mcVersion, setMcVersion] = useState("");
   const [loaderVersion, setLoaderVersion] = useState("");
   const [serverPort, setServerPort] = useState("25565");
-  const [acceptEula, setAcceptEula] = useState(true);
+  const [acceptEula, setAcceptEula] = useState(defaultAutoEula);
+  const [offlineMode, setOfflineMode] = useState(defaultOfflineMode);
   const [runCommand, setRunCommand] = useState("");
 
   // JVM / Runtime settings
@@ -183,11 +190,18 @@ export function CreateInstancePage() {
             .catch(() => {});
         }
         const parsedPort = Number.parseInt(serverPort.trim(), 10);
+        const propsLines: string[] = [];
         if (Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535) {
+          propsLines.push(`server-port=${parsedPort}`);
+        }
+        if (offlineMode) {
+          propsLines.push("online-mode=false");
+        }
+        if (propsLines.length > 0) {
           await client
             .request("mcsl.file.write", {
               path: `instances/${instId}/server.properties`,
-              content: `server-port=${parsedPort}\n`,
+              content: `${propsLines.join("\n")}\n`,
             })
             .catch(() => {});
         }
@@ -450,11 +464,39 @@ export function CreateInstancePage() {
                     ))}
                   </div>
                   {category === "minecraft" && (
-                    <Checkbox isSelected={acceptEula} onChange={setAcceptEula}>
+                    <div className="flex flex-wrap gap-5 pt-1">
+                      <Checkbox isSelected={acceptEula} onChange={setAcceptEula}>
+                        <Checkbox.Content className="flex items-center gap-2">
+                          <Checkbox.Control>
+                            <Checkbox.Indicator />
+                          </Checkbox.Control>
+                          <Label className="text-xs">
+                            {isZh
+                              ? "创建时自动写入 eula=true（同意 Minecraft EULA）"
+                              : "Automatically accept Minecraft EULA (write eula.txt)"}
+                          </Label>
+                        </Checkbox.Content>
+                      </Checkbox>
+                      <Checkbox isSelected={offlineMode} onChange={setOfflineMode}>
+                        <Checkbox.Content className="flex items-center gap-2">
+                          <Checkbox.Control>
+                            <Checkbox.Indicator />
+                          </Checkbox.Control>
+                          <Label className="text-xs">
+                            {isZh
+                              ? "默认关闭正版验证 (online-mode=false)"
+                              : "Disable online-mode (offline / cracked server)"}
+                          </Label>
+                        </Checkbox.Content>
+                      </Checkbox>
+                    </div>
+                  )}
+                  {isModLoader && useLoaderMirrors && (
+                    <p className="text-[11px] text-[var(--muted)]">
                       {isZh
-                        ? "创建时自动写入 eula=true（同意 Minecraft EULA）"
-                        : "Automatically accept Minecraft EULA (write eula.txt)"}
-                    </Checkbox>
+                        ? "已开启加载器镜像加速偏好；可在「资源下载」页从 FastMirror / PolarsMirror / RainYun 直接下载核心至本实例。"
+                        : "Mirror preference enabled: download cores directly to this instance from FastMirror / PolarsMirror / RainYun in Downloads."}
+                    </p>
                   )}
                 </div>
               )}

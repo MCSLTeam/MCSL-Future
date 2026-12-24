@@ -59,9 +59,16 @@ export function SettingsPage() {
     locale,
     themeMode,
     defaultDownloadProvider,
+    defaultAutoEula,
+    defaultOfflineMode,
+    useLoaderMirrors,
+    instanceDoubleClickAction,
+    downloadThreads,
+    downloadErrorAction,
     setLocale,
     setThemeMode,
     setDefaultDownloadProvider,
+    setPref,
     setSetupDone,
     t,
   } = useUiStore();
@@ -339,6 +346,111 @@ export function SettingsPage() {
                 </ListBox>
               </Select.Popover>
             </Select>
+          </div>
+        </Card>
+
+        <Card className="space-y-4 p-5">
+          <div className="text-sm font-medium">
+            {isZh ? "新建实例与下载默认偏好" : "Creation & Download Defaults"}
+          </div>
+          <div className="flex flex-wrap gap-x-6 gap-y-3 text-xs">
+            <Checkbox
+              isSelected={defaultAutoEula}
+              onChange={(v) => setPref("defaultAutoEula", v)}
+            >
+              <Checkbox.Content className="flex items-center gap-1.5">
+                <Checkbox.Control>
+                  <Checkbox.Indicator />
+                </Checkbox.Control>
+                <Label className="text-xs">
+                  {isZh ? "默认自动同意 Minecraft EULA" : "Auto-accept Minecraft EULA"}
+                </Label>
+              </Checkbox.Content>
+            </Checkbox>
+            <Checkbox
+              isSelected={defaultOfflineMode}
+              onChange={(v) => setPref("defaultOfflineMode", v)}
+            >
+              <Checkbox.Content className="flex items-center gap-1.5">
+                <Checkbox.Control>
+                  <Checkbox.Indicator />
+                </Checkbox.Control>
+                <Label className="text-xs">
+                  {isZh ? "默认关闭正版验证 (online-mode=false)" : "Auto-disable online-mode"}
+                </Label>
+              </Checkbox.Content>
+            </Checkbox>
+            <Checkbox
+              isSelected={useLoaderMirrors}
+              onChange={(v) => setPref("useLoaderMirrors", v)}
+            >
+              <Checkbox.Content className="flex items-center gap-1.5">
+                <Checkbox.Control>
+                  <Checkbox.Indicator />
+                </Checkbox.Control>
+                <Label className="text-xs">
+                  {isZh ? "Forge / Fabric / NeoForge / Quilt 默认使用镜像源" : "Use mirrors for mod loaders"}
+                </Label>
+              </Checkbox.Content>
+            </Checkbox>
+          </div>
+          <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-3">
+            <div className="space-y-1">
+              <Label className="text-xs font-medium">
+                {isZh ? "双击实例卡片默认打开" : "Instance Double-Click"}
+              </Label>
+              <div className="flex gap-1.5">
+                <Button
+                  size="sm"
+                  variant={instanceDoubleClickAction === "board" ? "primary" : "secondary"}
+                  onClick={() => setPref("instanceDoubleClickAction", "board")}
+                >
+                  {isZh ? "概览" : "Board"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant={instanceDoubleClickAction === "console" ? "primary" : "secondary"}
+                  onClick={() => setPref("instanceDoubleClickAction", "console")}
+                >
+                  {isZh ? "控制台" : "Console"}
+                </Button>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-medium">
+                {isZh ? "下载并发线程数" : "Download Threads"}
+              </Label>
+              <Input
+                type="number"
+                min={1}
+                max={16}
+                value={String(downloadThreads)}
+                onChange={(e) =>
+                  setPref("downloadThreads", Math.max(1, Math.min(16, Number(e.target.value) || 4)))
+                }
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs font-medium">
+                {isZh ? "下载失败时" : "On Download Error"}
+              </Label>
+              <div className="flex gap-1.5">
+                <Button
+                  size="sm"
+                  variant={downloadErrorAction === "retry" ? "primary" : "secondary"}
+                  onClick={() => setPref("downloadErrorAction", "retry")}
+                >
+                  {isZh ? "自动重试" : "Retry"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant={downloadErrorAction === "stop" ? "primary" : "secondary"}
+                  onClick={() => setPref("downloadErrorAction", "stop")}
+                >
+                  {isZh ? "停止" : "Stop"}
+                </Button>
+              </div>
+            </div>
           </div>
         </Card>
       </div>
@@ -723,6 +835,21 @@ export function HelpPage() {
             </a>
           </div>
         </Card>
+        <details className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <summary className="cursor-pointer text-sm font-medium">
+            {t("help.cla") === "Contributor License Agreement"
+              ? "Acknowledgments & Open Source Components"
+              : "致谢与开源组件"}
+          </summary>
+          <div className="mt-3 grid grid-cols-1 gap-2 text-xs text-[var(--muted)] sm:grid-cols-2">
+            <div><strong className="text-[var(--foreground)]">bangbang93</strong> — BMCLAPI</div>
+            <div><strong className="text-[var(--foreground)]">iNKORE Studios</strong> — UI Design Reference</div>
+            <div><strong className="text-[var(--foreground)]">FastMirror / RainYun / Polars</strong> — Mirrors</div>
+            <div><strong className="text-[var(--foreground)]">Rust / Axum / Tokio / SeaORM</strong> — Backend</div>
+            <div><strong className="text-[var(--foreground)]">React / HeroUI / xterm.js / Monaco</strong> — WebUI</div>
+            <div><strong className="text-[var(--foreground)]">Lucide / Framer Motion</strong> — Icons & Motion</div>
+          </div>
+        </details>
       </div>
     </section>
   );

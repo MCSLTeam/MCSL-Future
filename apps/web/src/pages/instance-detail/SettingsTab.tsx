@@ -1,10 +1,12 @@
 import { Suspense, lazy, useEffect, useState } from "react";
-import { Save, SlidersHorizontal, Sparkles } from "lucide-react";
+import { Save, Search, SlidersHorizontal, Sparkles } from "lucide-react";
 
 import type { TranslationKey } from "@mcslteam/mcsl-locales";
 import type { MfpClient } from "@mcslteam/mcsl-protocol-ts";
 import { Button, Card, Checkbox, Input, Label } from "@mcslteam/mcsl-ui-kit";
 
+import type { RuntimeRecord } from "../../api/types.ts";
+import { useAuthStore } from "../../stores/authStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import type { InstanceSettingsMeta } from "../../utils/instanceStart.ts";
 
@@ -49,29 +51,40 @@ function mergeProps(raw: string, updates: Record<string, string>): string {
 interface SettingsTabProps {
   t: (key: TranslationKey) => string;
   client?: MfpClient | null;
+  nodeId?: string | null;
   instanceId?: string;
+  instanceName?: string;
   meta: InstanceSettingsMeta;
   rawJson: string;
   savedNotice: string | null;
+  onRenamed?: () => void;
   onSaveMeta: (next: InstanceSettingsMeta) => void;
   onSaveRawJson: (raw: string) => void;
 }
 
 /**
  * User-friendly WPF `InstanceSettingsPage.xaml` equivalent.
- * Includes JVM/Aikar presets, `server.properties` quick editor, and collapsed raw JSON.
+ * Includes Instance Rename, Scan Java at Daemon, JVM/Aikar presets, `server.properties` quick editor, and collapsed raw JSON.
  */
 export function SettingsTab({
   t,
   client,
+  nodeId,
   instanceId,
+  instanceName,
   meta,
   rawJson,
   savedNotice,
+  onRenamed,
   onSaveMeta,
   onSaveRawJson,
 }: SettingsTabProps) {
   const isZh = useUiStore((s) => s.locale) === "zh-CN";
+  const token = useAuthStore((s) => s.token);
+  const [nameInput, setNameInput] = useState(instanceName ?? "");
+  const [renameNotice, setRenameNotice] = useState<string | null>(null);
+  const [detectedJava, setDetectedJava] = useState<RuntimeRecord[]>([]);
+  const [scanningJava, setScanningJava] = useState(false);
   const [program, setProgram] = useState(meta.program ?? "");
   const [corePath, setCorePath] = useState(meta.core_path ?? "");
   const [mcVersion, setMcVersion] = useState(meta.mc_version ?? "");
@@ -107,8 +120,40 @@ export function SettingsTab({
   }, [meta]);
 
   useEffect(() => {
+    setNameInput(instanceName ?? "");
+  }, [instanceName]);
+
+  useEffect(() => {
     setAdvancedJson(rawJson);
   }, [rawJson]);
+
+  async function handleRename() {
+    if (!nodeId || !instanceId || !nameInput.trim()) return;
+    const res = await fetch(`/api/client/daemon/${nodeId}/instances/${instanceId}/rename`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ name: nameInput.trim() }),
+    });
+    if (res.ok) {
+      setRenameNotice(t("action.saved"));
+      onRenamed?.();
+      window.setTimeout(() => setRenameNotice(null), 1800);
+    }
+  }
+
+  async function handleScanJava() {
+    if (!client) return;
+    setScanningJava(true);
+    try {
+      const res = await client.request<{ detected?: RuntimeRecord[] }>("mcsl.runtime.detect", {});
+      setDetectedJava((res.detected ?? []).filter((r) => r.kind === "java"));
+    } finally {
+      setScanningJava(false);
+    }
+  }
 
   useEffect(() => {
     if (!client || !instanceId) return;
@@ -189,18 +234,63 @@ export function SettingsTab({
 
   return (
     <div className="space-y-4">
+      {/* Instance Name Rename Card */}
+      <Card className="space-y-3 p-5">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-56 flex-1 space-y-1">
+            <Label className="text-xs font-medium">{isZh ? "实例名称" : "Instance Name"}</Label>
+            <Input value={nameInput} onChange={(e) => setNameInput(e.target.value)} />
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            isDisabled={!nameInput.trim() || nameInput.trim() === instanceName}
+            onClick={() => void handleRename()}
+          >
+            <Save className="h-3.5 w-3.5" />
+            {isZh ? "重命名" : "Rename"}
+          </Button>
+          {renameNotice && <span className="text-xs text-[var(--brand-text)]">{renameNotice}</span>}
+        </div>
+      </Card>
+
       <form onSubmit={handleSubmit}>
         <Card className="space-y-4 p-5">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div className="space-y-1">
-              <Label className="text-xs font-medium">
-                {isZh ? "启动程序 / Java 路径" : "Executable / Java Path"}
-              </Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs font-medium">
+                  {isZh ? "启动程序 / Java 路径" : "Executable / Java Path"}
+                </Label>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  isDisabled={!client || scanningJava}
+                  onClick={() => void handleScanJava()}
+                >
+                  <Search className="h-3 w-3" />
+                  {isZh ? "扫描 Java" : "Scan Java"}
+                </Button>
+              </div>
               <Input
                 value={program}
                 onChange={(e) => setProgram(e.target.value)}
                 placeholder="/opt/jdk-17/bin/java"
               />
+              {detectedJava.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {detectedJava.map((rt) => (
+                    <button
+                      key={rt.executable_path}
+                      type="button"
+                      onClick={() => setProgram(rt.executable_path)}
+                      className="rounded-md border border-[var(--border)] px-2 py-0.5 font-mono text-[11px] text-[var(--muted)] hover:border-[var(--brand-text)] hover:text-[var(--brand-text)]"
+                    >
+                      Java {rt.version} ({rt.executable_path})
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="space-y-1">
               <Label className="text-xs font-medium">
@@ -344,13 +434,28 @@ export function SettingsTab({
 
           <div className="flex flex-wrap gap-5 pt-1 text-xs">
             <Checkbox isSelected={propOnlineMode} onChange={setPropOnlineMode}>
-              {isZh ? "正版验证 (online-mode)" : "Online Mode"}
+              <Checkbox.Content className="flex items-center gap-1.5">
+                <Checkbox.Control>
+                  <Checkbox.Indicator />
+                </Checkbox.Control>
+                <Label className="text-xs">{isZh ? "正版验证 (online-mode)" : "Online Mode"}</Label>
+              </Checkbox.Content>
             </Checkbox>
             <Checkbox isSelected={propPvp} onChange={setPropPvp}>
-              PVP
+              <Checkbox.Content className="flex items-center gap-1.5">
+                <Checkbox.Control>
+                  <Checkbox.Indicator />
+                </Checkbox.Control>
+                <Label className="text-xs">PVP</Label>
+              </Checkbox.Content>
             </Checkbox>
             <Checkbox isSelected={propWhitelist} onChange={setPropWhitelist}>
-              {isZh ? "白名单 (white-list)" : "Whitelist"}
+              <Checkbox.Content className="flex items-center gap-1.5">
+                <Checkbox.Control>
+                  <Checkbox.Indicator />
+                </Checkbox.Control>
+                <Label className="text-xs">{isZh ? "白名单 (white-list)" : "Whitelist"}</Label>
+              </Checkbox.Content>
             </Checkbox>
           </div>
 

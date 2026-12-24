@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import { Link } from "react-router-dom";
-import { ExternalLink, Package, RefreshCw, Store } from "lucide-react";
+import { ExternalLink, Info, Package, RefreshCw, ShieldCheck, Store } from "lucide-react";
 
-import { Badge, Button, Card, EmptyState, Input } from "@mcslteam/mcsl-ui-kit";
+import { Badge, Button, Card, EmptyState, Input, Modal } from "@mcslteam/mcsl-ui-kit";
 
 import { ExtensionFrame } from "../components/ExtensionFrame.tsx";
 import { useMfpStore } from "../stores/mfpStore.ts";
@@ -35,8 +35,10 @@ export function ExtensionsPage() {
   const { client, connState } = useMfpStore();
   const [tab, setTab] = useState<ExtensionTab>("installed");
   const [search, setSearch] = useState("");
+  const [targetFilter, setTargetFilter] = useState<"all" | "client" | "daemon">("all");
   const [entries, setEntries] = useState<RegistryEntryView[]>([]);
   const [activeExtId, setActiveExtId] = useState<string | null>(null);
+  const [detailEntry, setDetailEntry] = useState<RegistryEntryView | null>(null);
   const [loading, setLoading] = useState(false);
 
   async function refresh() {
@@ -59,14 +61,21 @@ export function ExtensionsPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return entries;
-    return entries.filter(
-      (e) =>
+    return entries.filter((e) => {
+      if (targetFilter === "client" && !(e.manifest.ui_entry_url ?? e.manifest.frontend_url)) {
+        return false;
+      }
+      if (targetFilter === "daemon" && !e.categories.some((c) => c.toLowerCase().includes("daemon"))) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         e.manifest.name.toLowerCase().includes(q) ||
         (e.manifest.description ?? "").toLowerCase().includes(q) ||
-        e.categories.some((c) => c.toLowerCase().includes(q)),
-    );
-  }, [entries, search]);
+        e.categories.some((c) => c.toLowerCase().includes(q))
+      );
+    });
+  }, [entries, search, targetFilter]);
 
   const activeEntry = activeExtId
     ? entries.find((e) => e.manifest.id === activeExtId) ?? null
@@ -96,6 +105,20 @@ export function ExtensionsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {(["all", "client", "daemon"] as const).map((tf) => (
+            <Button
+              key={tf}
+              size="sm"
+              variant={targetFilter === tf ? "secondary" : "ghost"}
+              onClick={() => setTargetFilter(tf)}
+            >
+              {tf === "all"
+                ? isZh ? "全部" : "All"
+                : tf === "client"
+                  ? isZh ? "前端扩展" : "Client"
+                  : isZh ? "守护进程" : "Daemon"}
+            </Button>
+          ))}
           <div className="w-48">
             <Input
               value={search}
@@ -166,8 +189,12 @@ export function ExtensionsPage() {
                     <p className="text-sm text-[var(--muted)]">{entry.manifest.description}</p>
                   )}
 
-                  {uiUrl && (
-                    <div className="mt-auto pt-2">
+                  <div className="mt-auto flex flex-wrap gap-2 pt-2">
+                    <Button size="sm" variant="ghost" onClick={() => setDetailEntry(entry)}>
+                      <Info className="h-3.5 w-3.5" />
+                      {isZh ? "详情" : "Details"}
+                    </Button>
+                    {uiUrl && (
                       <Button
                         size="sm"
                         variant={isOpen ? "secondary" : "primary"}
@@ -176,8 +203,8 @@ export function ExtensionsPage() {
                         <ExternalLink className="h-3.5 w-3.5" />
                         {t(isOpen ? "extensions.close_ui" : "extensions.open_ui")}
                       </Button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </Card>
               );
             })}
@@ -230,6 +257,50 @@ export function ExtensionsPage() {
           )}
         </p>
       </motion.div>
+
+      {/* Extension Detail Modal */}
+      <Modal
+        isOpen={detailEntry !== null}
+        onOpenChange={(open) => !open && setDetailEntry(null)}
+      >
+        <Modal.Backdrop>
+          <Modal.Container>
+            <Modal.Dialog>
+              <Modal.Header>
+                <Modal.Heading className="flex items-center gap-2">
+                  <span>{detailEntry?.manifest.name}</span>
+                  {detailEntry?.verified && (
+                    <Badge tone="success">
+                      <ShieldCheck className="mr-1 inline h-3 w-3" />
+                      {isZh ? "已验签" : "Verified"}
+                    </Badge>
+                  )}
+                </Modal.Heading>
+              </Modal.Header>
+              <Modal.Body className="space-y-3 text-sm">
+                <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+                  <span className="text-[var(--muted)]">ID</span>
+                  <span className="font-mono">{detailEntry?.manifest.id}</span>
+                  <span className="text-[var(--muted)]">{isZh ? "版本" : "Version"}</span>
+                  <span className="font-mono">v{detailEntry?.manifest.version}</span>
+                  <span className="text-[var(--muted)]">{isZh ? "分类" : "Categories"}</span>
+                  <span>{detailEntry?.categories.join(", ") || "-"}</span>
+                </div>
+                {detailEntry?.manifest.description && (
+                  <p className="text-xs leading-relaxed text-[var(--muted)]">
+                    {detailEntry.manifest.description}
+                  </p>
+                )}
+              </Modal.Body>
+              <Modal.Footer>
+                <Button variant="ghost" onClick={() => setDetailEntry(null)}>
+                  {t("action.cancel")}
+                </Button>
+              </Modal.Footer>
+            </Modal.Dialog>
+          </Modal.Container>
+        </Modal.Backdrop>
+      </Modal>
     </section>
   );
 }

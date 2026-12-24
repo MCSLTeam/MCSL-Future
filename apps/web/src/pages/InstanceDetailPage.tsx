@@ -1,15 +1,19 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import {
+  Archive,
   ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   Check,
   Copy,
   Download,
   FilePlus,
+  FolderArchive,
   FolderPlus,
   Maximize2,
   Minimize2,
@@ -31,6 +35,7 @@ import {
   Badge,
   Button,
   Card,
+  Checkbox,
   EmptyState,
   Input,
   Label,
@@ -41,6 +46,7 @@ import {
 const CodeEditor = lazy(() => import("../components/CodeEditor.tsx"));
 
 import type { DirEntry, MonitoringSnapshot, ProcessSnapshot } from "../api/types.ts";
+import { useAuthStore } from "../stores/authStore.ts";
 import { useMfpStore } from "../stores/mfpStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import {
@@ -79,15 +85,44 @@ function statusLabel(state: string, isZh: boolean, logOnlyLabel: string, isLogOn
   }
 }
 
+interface RichDirEntry extends DirEntry {
+  modified_ms?: number | null;
+}
+
+function isArchiveFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.endsWith(".zip") || lower.endsWith(".tar.gz") || lower.endsWith(".tgz");
+}
+
+function isImageFile(name: string): boolean {
+  return /\.(png|jpe?g|gif|webp)$/i.test(name);
+}
+
+function formatModified(ms?: number | null): string {
+  if (!ms) return "-";
+  try {
+    return new Date(ms).toLocaleString();
+  } catch {
+    return "-";
+  }
+}
+
 export function InstanceDetailPage() {
   const { id = "" } = useParams();
+  const [searchParams] = useSearchParams();
   const { t, locale } = useUiStore();
   const isZh = locale === "zh-CN";
+  const token = useAuthStore((s) => s.token);
   const { client, instances, nodes, activeNodeId, refreshInstances } = useMfpStore();
   const instance = instances.find((i) => i.id === id);
   const activeNode = nodes.find((n) => n.id === activeNodeId);
 
-  const [tab, setTab] = useState<TabId>("board");
+  const initialTab = (() => {
+    const q = searchParams.get("tab");
+    const valid: TabId[] = ["board", "console", "files", "components", "backups", "schedules", "rules", "settings"];
+    return q && valid.includes(q as TabId) ? (q as TabId) : "board";
+  })();
+  const [tab, setTab] = useState<TabId>(initialTab);
   const [proc, setProc] = useState<ProcessSnapshot | null>(null);
   const [mon, setMon] = useState<MonitoringSnapshot | null>(null);
   const [settingsMeta, setSettingsMeta] = useState<InstanceSettingsMeta>({});
@@ -102,9 +137,14 @@ export function InstanceDetailPage() {
   const logFilterRef = useRef("");
   logFilterRef.current = logFilter;
 
-  // Files state
+  // Files state (with history, batch select, drag-and-drop, archive & image preview)
   const [cwd, setCwd] = useState(".");
-  const [entries, setEntries] = useState<DirEntry[]>([]);
+  const [dirHistory, setDirHistory] = useState<string[]>(["."]);
+  const [dirHistIdx, setDirHistIdx] = useState(0);
+  const [entries, setEntries] = useState<RichDirEntry[]>([]);
+  const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
+  const [filesDragOver, setFilesDragOver] = useState(false);
+  const [previewImg, setPreviewImg] = useState<{ name: string; url: string } | null>(null);
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [editingContent, setEditingContent] = useState("");
   const [editingOriginal, setEditingOriginal] = useState("");
@@ -197,15 +237,37 @@ export function InstanceDetailPage() {
     return instanceRoot === "." ? cleaned : `${instanceRoot}/${cleaned}`;
   }
 
-  async function loadDir(relPath = cwd) {
-    if (!client) return;
+  async function loadDir(relPath = cwd, recordHistory = true) {
     const safeRel = relPath
       .split("/")
       .filter((seg) => seg && seg !== "." && seg !== "..")
       .join("/");
     const normalized = safeRel || ".";
     const fsPath = toFsPath(normalized);
+    setSelectedFiles(new Set());
     try {
+      if (activeNodeId && id) {
+        const res = await fetch(
+          `/api/client/daemon/${activeNodeId}/files/${id}?path=${encodeURIComponent(normalized)}`,
+          { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { entries?: RichDirEntry[] };
+          setEntries(data.entries ?? []);
+          setCwd(normalized);
+          if (recordHistory) {
+            setDirHistory((prev) => {
+              const sliced = prev.slice(0, dirHistIdx + 1);
+              if (sliced[sliced.length - 1] === normalized) return sliced;
+              const next = [...sliced, normalized];
+              setDirHistIdx(next.length - 1);
+              return next;
+            });
+          }
+          return;
+        }
+      }
+      if (!client) return;
       const res = await client.request<{ entries: DirEntry[] }>("mcsl.directory.list", {
         path: fsPath,
       });
@@ -215,6 +277,101 @@ export function InstanceDetailPage() {
       setEntries([]);
       setCwd(normalized);
     }
+  }
+
+  function handleNavBack() {
+    if (dirHistIdx <= 0) return;
+    const nextIdx = dirHistIdx - 1;
+    setDirHistIdx(nextIdx);
+    void loadDir(dirHistory[nextIdx], false);
+  }
+
+  function handleNavForward() {
+    if (dirHistIdx >= dirHistory.length - 1) return;
+    const nextIdx = dirHistIdx + 1;
+    setDirHistIdx(nextIdx);
+    void loadDir(dirHistory[nextIdx], false);
+  }
+
+  async function handleExtractArchive(entry: RichDirEntry) {
+    if (!activeNodeId || !id) return;
+    const rel = cwd === "." ? entry.name : `${cwd}/${entry.name}`;
+    const res = await fetch(`/api/client/daemon/${activeNodeId}/fs/${id}/extract`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ path: rel, dest_dir: cwd }),
+    });
+    if (!res.ok) {
+      setActionError(await res.text());
+      return;
+    }
+    setUploadStatus(isZh ? `已解压 ${entry.name}` : `Extracted ${entry.name}`);
+    window.setTimeout(() => setUploadStatus(null), 2000);
+    await loadDir(cwd, false);
+  }
+
+  async function handleCompressSelected() {
+    if (!activeNodeId || !id || selectedFiles.size === 0) return;
+    const paths = Array.from(selectedFiles).map((n) => (cwd === "." ? n : `${cwd}/${n}`));
+    const archiveName =
+      cwd === "." ? `archive-${Date.now()}.tar.gz` : `${cwd}/archive-${Date.now()}.tar.gz`;
+    const res = await fetch(`/api/client/daemon/${activeNodeId}/fs/${id}/compress`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ paths, archive_name: archiveName }),
+    });
+    if (!res.ok) {
+      setActionError(await res.text());
+      return;
+    }
+    await loadDir(cwd, false);
+  }
+
+  async function handleBatchDeleteFiles() {
+    if (!client || selectedFiles.size === 0) return;
+    for (const name of selectedFiles) {
+      const entry = entries.find((e) => e.name === name);
+      if (entry) await handleDeleteEntry(entry);
+    }
+    await loadDir(cwd, false);
+  }
+
+  async function handlePreviewImage(entry: RichDirEntry) {
+    if (!client) return;
+    const target = toFsPath(cwd === "." ? entry.name : `${cwd}/${entry.name}`);
+    const open = await client.request<{ session_id: string; size: number; max_chunk_size: number }>(
+      "mcsl.file.download.open",
+      { path: target },
+    );
+    const parts: BlobPart[] = [];
+    let offset = 0;
+    let done = false;
+    while (!done) {
+      const chunkPromise = new Promise<Uint8Array>((resolve) => {
+        const unsub = client.onBinary((frame) => {
+          if (frame.header.sessionId === open.session_id) {
+            unsub();
+            resolve(new Uint8Array(frame.payload));
+          }
+        });
+      });
+      const resp = await client.request<{ length: number; is_final: boolean }>(
+        "mcsl.file.download.read",
+        { session_id: open.session_id, offset, length: open.max_chunk_size },
+      );
+      parts.push(new Uint8Array(await chunkPromise));
+      offset += resp.length;
+      done = resp.is_final;
+    }
+    await client.request("mcsl.file.download.close", { session_id: open.session_id });
+    const url = URL.createObjectURL(new Blob(parts));
+    setPreviewImg({ name: entry.name, url });
   }
 
   async function loadBackups() {
@@ -518,10 +675,14 @@ export function InstanceDetailPage() {
     }
   }
 
-  async function handleOpenFile(entry: DirEntry) {
+  async function handleOpenFile(entry: RichDirEntry) {
     const nextRel = cwd === "." ? entry.name : `${cwd}/${entry.name}`;
     if (entry.is_dir) {
       await loadDir(nextRel);
+      return;
+    }
+    if (isImageFile(entry.name)) {
+      await handlePreviewImage(entry);
       return;
     }
     if (!client) return;
@@ -1032,23 +1193,63 @@ export function InstanceDetailPage() {
         )}
 
         {tab === "files" && (
-          <div className="space-y-4">
+          <div
+            className={`space-y-4 rounded-2xl transition-colors ${
+              filesDragOver ? "ring-2 ring-[var(--brand-text)] ring-offset-2" : ""
+            }`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setFilesDragOver(true);
+            }}
+            onDragLeave={() => setFilesDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setFilesDragOver(false);
+              const f = e.dataTransfer.files?.[0];
+              if (f) void handleUploadFile(f);
+            }}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm text-[var(--muted)]">
-                {t("detail.files.path")}: <code className="font-mono">{cwd}</code>
+              <div className="flex items-center gap-1.5 text-sm text-[var(--muted)]">
+                <Button size="sm" variant="ghost" isIconOnly isDisabled={dirHistIdx <= 0} onClick={handleNavBack} title={isZh ? "后退" : "Back"}>
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                </Button>
+                <Button size="sm" variant="ghost" isIconOnly isDisabled={dirHistIdx >= dirHistory.length - 1} onClick={handleNavForward} title={isZh ? "前进" : "Forward"}>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  isIconOnly
+                  isDisabled={cwd === "."}
+                  onClick={() => {
+                    const parts = cwd.split("/");
+                    parts.pop();
+                    void loadDir(parts.length ? parts.join("/") : ".");
+                  }}
+                  title={isZh ? "上一级" : "Up"}
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </Button>
+                <Button size="sm" variant="ghost" isIconOnly onClick={() => void loadDir(cwd, false)} title={t("action.refresh")}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                </Button>
+                <span className="ml-1">
+                  {t("detail.files.path")}: <code className="font-mono">{cwd}</code>
+                </span>
               </div>
               <div className="flex flex-wrap gap-2">
-                {cwd !== "." && (
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      const parts = cwd.split("/");
-                      parts.pop();
-                      void loadDir(parts.length ? parts.join("/") : ".");
-                    }}
-                  >
-                    {t("action.back")}
-                  </Button>
+                {selectedFiles.size > 0 && (
+                  <>
+                    <Button size="sm" variant="secondary" onClick={() => void handleCompressSelected()}>
+                      <FolderArchive className="h-3.5 w-3.5" />
+                      {isZh ? `打包 (${selectedFiles.size})` : `Archive (${selectedFiles.size})`}
+                    </Button>
+                    <Button size="sm" variant="danger" onClick={() => void handleBatchDeleteFiles()}>
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {isZh ? "批量删除" : "Delete"}
+                    </Button>
+                  </>
                 )}
                 <Button
                   size="sm"
@@ -1124,7 +1325,22 @@ export function InstanceDetailPage() {
                     <table className="w-full text-left text-sm">
                       <thead className="border-b border-[var(--border)] bg-[var(--background)] text-xs uppercase text-[var(--muted)]">
                         <tr>
+                          <th className="w-10 px-4 py-3">
+                            <Checkbox
+                              isSelected={entries.length > 0 && selectedFiles.size === entries.length}
+                              onChange={(checked) =>
+                                setSelectedFiles(checked ? new Set(entries.map((e) => e.name)) : new Set())
+                              }
+                            >
+                              <Checkbox.Content>
+                                <Checkbox.Control>
+                                  <Checkbox.Indicator />
+                                </Checkbox.Control>
+                              </Checkbox.Content>
+                            </Checkbox>
+                          </th>
                           <th className="whitespace-nowrap px-4 py-3">{t("detail.files.name")}</th>
+                          <th className="whitespace-nowrap px-4 py-3">{isZh ? "修改时间" : "Modified"}</th>
                           <th className="whitespace-nowrap px-4 py-3">{t("detail.files.type")}</th>
                           <th className="whitespace-nowrap px-4 py-3">{t("detail.files.size")}</th>
                           <th className="whitespace-nowrap px-4 py-3 text-right">
@@ -1136,6 +1352,25 @@ export function InstanceDetailPage() {
                         {entries.map((entry) => (
                           <tr key={entry.name}>
                             <td className="px-4 py-2.5">
+                              <Checkbox
+                                isSelected={selectedFiles.has(entry.name)}
+                                onChange={() =>
+                                  setSelectedFiles((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(entry.name)) next.delete(entry.name);
+                                    else next.add(entry.name);
+                                    return next;
+                                  })
+                                }
+                              >
+                                <Checkbox.Content>
+                                  <Checkbox.Control>
+                                    <Checkbox.Indicator />
+                                  </Checkbox.Control>
+                                </Checkbox.Content>
+                              </Checkbox>
+                            </td>
+                            <td className="px-4 py-2.5">
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -1145,6 +1380,9 @@ export function InstanceDetailPage() {
                                 {entry.name}
                               </Button>
                             </td>
+                            <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-[var(--muted)]">
+                              {formatModified(entry.modified_ms)}
+                            </td>
                             <td className="whitespace-nowrap px-4 py-2.5 text-xs text-[var(--muted)]">
                               {entry.is_dir ? t("detail.files.dir") : t("detail.files.file")}
                             </td>
@@ -1153,6 +1391,17 @@ export function InstanceDetailPage() {
                             </td>
                             <td className="whitespace-nowrap px-4 py-2.5 text-right">
                               <div className="inline-flex gap-1">
+                                {!entry.is_dir && isArchiveFile(entry.name) && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    isIconOnly
+                                    onClick={() => void handleExtractArchive(entry)}
+                                    title={isZh ? "解压到当前目录" : "Extract here"}
+                                  >
+                                    <Archive className="h-3.5 w-3.5" />
+                                  </Button>
+                                )}
                                 <Button
                                   size="sm"
                                   variant="ghost"
@@ -1199,7 +1448,15 @@ export function InstanceDetailPage() {
         )}
 
         {tab === "components" && (
-          <ComponentsTab client={client} nodeId={activeNodeId} instanceId={id} />
+          <ComponentsTab
+            client={client}
+            nodeId={activeNodeId}
+            instanceId={id}
+            onLocateDir={(subDir) => {
+              setTab("files");
+              void loadDir(subDir);
+            }}
+          />
         )}
 
         {tab === "backups" && (
@@ -1239,10 +1496,13 @@ export function InstanceDetailPage() {
           <SettingsTab
             t={t}
             client={client}
+            nodeId={activeNodeId}
             instanceId={id}
+            instanceName={instance?.name}
             meta={settingsMeta}
             rawJson={settingsJson}
             savedNotice={savedNotice}
+            onRenamed={() => void refreshInstances()}
             onSaveMeta={(next) => void handleSaveSettingsMeta(next)}
             onSaveRawJson={(raw) => void handleSaveSettingsRaw(raw)}
           />
@@ -1291,6 +1551,36 @@ export function InstanceDetailPage() {
                   </Button>
                 </Modal.Footer>
               </form>
+            </Modal.Dialog>
+          </Modal.Container>
+        </Modal.Backdrop>
+      </Modal>
+
+      {/* Inline Image Preview Modal */}
+      <Modal
+        isOpen={previewImg !== null}
+        onOpenChange={(open) => {
+          if (!open && previewImg) {
+            URL.revokeObjectURL(previewImg.url);
+            setPreviewImg(null);
+          }
+        }}
+      >
+        <Modal.Backdrop>
+          <Modal.Container>
+            <Modal.Dialog>
+              <Modal.Header>
+                <Modal.Heading>{previewImg?.name}</Modal.Heading>
+              </Modal.Header>
+              <Modal.Body className="flex justify-center">
+                {previewImg && (
+                  <img
+                    src={previewImg.url}
+                    alt={previewImg.name}
+                    className="max-h-[70vh] max-w-full rounded-lg object-contain"
+                  />
+                )}
+              </Modal.Body>
             </Modal.Dialog>
           </Modal.Container>
         </Modal.Backdrop>

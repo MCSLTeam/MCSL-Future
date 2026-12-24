@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
   CheckSquare,
@@ -69,7 +69,8 @@ function observedTone(state: string) {
 }
 
 export function InstancesPage() {
-  const { locale, t } = useUiStore();
+  const navigate = useNavigate();
+  const { locale, instanceDoubleClickAction, t } = useUiStore();
   const isZh = locale === "zh-CN";
   const {
     nodes,
@@ -369,6 +370,10 @@ export function InstancesPage() {
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.2, delay: Math.min(index * 0.03, 0.2) }}
+                onDoubleClick={() =>
+                  navigate(`/instances/${inst.id}?tab=${instanceDoubleClickAction}`)
+                }
+                className="cursor-pointer"
               >
                 <Card
                   className={`relative h-full gap-3 p-5 ${

@@ -15,6 +15,16 @@ import {
 
 import { useUiStore } from "../../stores/uiStore.ts";
 
+export interface RuleTrigger {
+  type: string;
+  keyword?: string;
+}
+
+export interface RuleAction {
+  type: string;
+  payload?: string;
+}
+
 export interface EventRuleItem {
   id: string;
   name: string;
@@ -23,6 +33,8 @@ export interface EventRuleItem {
   keyword?: string;
   action: string;
   payload?: string;
+  triggers?: RuleTrigger[];
+  actions?: RuleAction[];
 }
 
 const TRIGGERS = [
@@ -63,27 +75,59 @@ export function EventRulesTab({
   const [name, setName] = useState("");
   const [trigger, setTrigger] = useState("console_output");
   const [keyword, setKeyword] = useState("");
+  const [extraTriggers, setExtraTriggers] = useState<RuleTrigger[]>([]);
   const [action, setAction] = useState("notify");
   const [payload, setPayload] = useState("");
+  const [extraActions, setExtraActions] = useState<RuleAction[]>([]);
+
+  function addCurrentTrigger() {
+    setExtraTriggers((prev) => [
+      ...prev,
+      { type: trigger, keyword: trigger === "console_output" ? keyword.trim() || undefined : undefined },
+    ]);
+    setKeyword("");
+  }
+
+  function addCurrentAction() {
+    setExtraActions((prev) => [
+      ...prev,
+      { type: action, payload: action === "send_command" ? payload.trim() || undefined : undefined },
+    ]);
+    setPayload("");
+  }
 
   function handleAdd(e: React.FormEvent) {
     e.preventDefault();
+    const triggers: RuleTrigger[] =
+      extraTriggers.length > 0
+        ? extraTriggers
+        : [{ type: trigger, keyword: trigger === "console_output" ? keyword.trim() || undefined : undefined }];
+    const actions: RuleAction[] =
+      extraActions.length > 0
+        ? extraActions
+        : [{ type: action, payload: action === "send_command" ? payload.trim() || undefined : undefined }];
+    const firstT = triggers[0];
+    const firstA = actions[0];
     const next: EventRuleItem[] = [
       ...rules,
       {
         id: crypto.randomUUID(),
         name: name.trim() || (isZh ? "新建规则" : "New Rule"),
         enabled: true,
-        trigger,
-        keyword: trigger === "console_output" ? keyword.trim() || undefined : undefined,
-        action,
-        payload: action === "send_command" ? payload.trim() || undefined : undefined,
+        trigger: firstT.type,
+        keyword: firstT.keyword,
+        action: firstA.type,
+        payload: firstA.payload,
+        triggers,
+        actions,
       },
     ];
     onChange(next);
     setName("");
     setKeyword("");
     setPayload("");
+    setExtraTriggers([]);
+    setExtraActions([]);
   }
 
   function toggleRule(id: string) {
@@ -203,6 +247,29 @@ export function EventRulesTab({
             </div>
           )}
 
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" variant="ghost" onClick={addCurrentTrigger}>
+              <Plus className="h-3 w-3" />
+              {isZh ? "追加触发器" : "Add Trigger"}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={addCurrentAction}>
+              <Plus className="h-3 w-3" />
+              {isZh ? "追加动作" : "Add Action"}
+            </Button>
+            {extraTriggers.map((tr, i) => (
+              <Badge key={`tr-${i}`} tone="neutral">
+                {triggerLabel(tr.type)}
+                {tr.keyword ? `: ${tr.keyword}` : ""}
+              </Badge>
+            ))}
+            {extraActions.map((ac, i) => (
+              <Badge key={`ac-${i}`} tone="primary">
+                {actionLabel(ac.type)}
+                {ac.payload ? `: ${ac.payload}` : ""}
+              </Badge>
+            ))}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Button type="submit" size="sm" variant="secondary">
               <Plus className="h-3.5 w-3.5" />
@@ -244,9 +311,13 @@ export function EventRulesTab({
                     </Badge>
                   </div>
                   <div className="text-xs text-[var(--muted)]">
-                    {triggerLabel(r.trigger)}
-                    {r.keyword ? ` "${r.keyword}"` : ""} → {actionLabel(r.action)}
-                    {r.payload ? ` (${r.payload})` : ""}
+                    {(r.triggers?.length ? r.triggers : [{ type: r.trigger, keyword: r.keyword }])
+                      .map((tr) => `${triggerLabel(tr.type)}${tr.keyword ? ` "${tr.keyword}"` : ""}`)
+                      .join(" / ")}{" "}
+                    →{" "}
+                    {(r.actions?.length ? r.actions : [{ type: r.action, payload: r.payload }])
+                      .map((ac) => `${actionLabel(ac.type)}${ac.payload ? ` (${ac.payload})` : ""}`)
+                      .join(" + ")}
                   </div>
                 </div>
                 <div className="flex shrink-0 gap-1.5">

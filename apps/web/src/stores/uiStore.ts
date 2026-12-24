@@ -7,12 +7,20 @@ import {
 } from "@mcslteam/mcsl-locales";
 
 export type ThemeMode = "light" | "dark" | "system";
+export type InstanceOpenAction = "board" | "console";
+export type DownloadErrorAction = "retry" | "stop";
 
 interface UiState {
   locale: Locale;
   themeMode: ThemeMode;
   dark: boolean;
   defaultDownloadProvider: string;
+  defaultAutoEula: boolean;
+  defaultOfflineMode: boolean;
+  useLoaderMirrors: boolean;
+  instanceDoubleClickAction: InstanceOpenAction;
+  downloadThreads: number;
+  downloadErrorAction: DownloadErrorAction;
   sidebarCollapsed: boolean;
   setupDone: boolean;
   setLocale: (locale: Locale) => void;
@@ -21,9 +29,20 @@ interface UiState {
   setDark: (dark: boolean) => void;
   toggleDark: () => void;
   setDefaultDownloadProvider: (providerId: string) => void;
+  setPref: <K extends "defaultAutoEula" | "defaultOfflineMode" | "useLoaderMirrors" | "instanceDoubleClickAction" | "downloadThreads" | "downloadErrorAction">(
+    key: K,
+    value: UiState[K],
+  ) => void;
   toggleSidebar: () => void;
   setSetupDone: (done: boolean) => void;
   t: (key: TranslationKey) => string;
+}
+
+function readBool(key: string, fallback: boolean): boolean {
+  const v = localStorage.getItem(key);
+  if (v === "true") return true;
+  if (v === "false") return false;
+  return fallback;
 }
 
 function initialLocale(): Locale {
@@ -56,6 +75,14 @@ export const useUiStore = create<UiState>((set, get) => ({
   themeMode: initMode,
   dark: resolveDark(initMode),
   defaultDownloadProvider: localStorage.getItem("mcsl.download_provider") || "fastmirror",
+  defaultAutoEula: readBool("mcsl.pref.auto_eula", true),
+  defaultOfflineMode: readBool("mcsl.pref.offline_mode", false),
+  useLoaderMirrors: readBool("mcsl.pref.loader_mirrors", true),
+  instanceDoubleClickAction:
+    localStorage.getItem("mcsl.pref.instance_dblclick") === "console" ? "console" : "board",
+  downloadThreads: Math.max(1, Math.min(16, Number(localStorage.getItem("mcsl.pref.dl_threads")) || 4)),
+  downloadErrorAction:
+    localStorage.getItem("mcsl.pref.dl_error_action") === "stop" ? "stop" : "retry",
   sidebarCollapsed: false,
   setupDone: localStorage.getItem("mcsl.setup_done") === "true",
 
@@ -81,6 +108,18 @@ export const useUiStore = create<UiState>((set, get) => ({
   setDefaultDownloadProvider: (providerId) => {
     localStorage.setItem("mcsl.download_provider", providerId);
     set({ defaultDownloadProvider: providerId });
+  },
+  setPref: (key, value) => {
+    const storageKeys: Record<string, string> = {
+      defaultAutoEula: "mcsl.pref.auto_eula",
+      defaultOfflineMode: "mcsl.pref.offline_mode",
+      useLoaderMirrors: "mcsl.pref.loader_mirrors",
+      instanceDoubleClickAction: "mcsl.pref.instance_dblclick",
+      downloadThreads: "mcsl.pref.dl_threads",
+      downloadErrorAction: "mcsl.pref.dl_error_action",
+    };
+    localStorage.setItem(storageKeys[key], String(value));
+    set({ [key]: value } as Partial<UiState>);
   },
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setSetupDone: (done) => {

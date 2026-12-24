@@ -3,6 +3,8 @@ import { motion } from "framer-motion";
 import {
   Download,
   ExternalLink,
+  Folder,
+  HardDrive,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -72,6 +74,13 @@ export function DownloadsPage() {
   const [url, setUrl] = useState("");
   const [dest, setDest] = useState("downloads/server.jar");
   const [queueNotice, setQueueNotice] = useState<string | null>(null);
+  // Generic custom AList browser modal state
+  const [alistOpen, setAlistOpen] = useState(false);
+  const [alistHost, setAlistHost] = useState("https://mirrors.rainyun.com");
+  const [alistPath, setAlistPath] = useState("/minecraft");
+  const [alistEntries, setAlistEntries] = useState<Array<{ name: string; size?: number; is_dir?: boolean }>>([]);
+  const [alistLoading, setAlistLoading] = useState(false);
+  const [alistError, setAlistError] = useState<string | null>(null);
   const coresReqRef = useRef(0);
   const buildsReqRef = useRef(0);
 
@@ -186,6 +195,8 @@ export function DownloadsPage() {
       await client.request("mcsl.download.create", {
         url: dlUrl,
         destination,
+        expected_sha1: build.sha1,
+        expected_sha256: build.sha256,
       });
       setQueueNotice(isZh ? `已加入下载队列：${destination}` : `Queued: ${destination}`);
       await refreshTasks();
@@ -205,6 +216,56 @@ export function DownloadsPage() {
     setCustomModalOpen(false);
     setQueueNotice(isZh ? "已加入自定义下载队列。" : "Custom download queued.");
     await refreshTasks();
+  }
+
+  async function browseAlist(path = alistPath) {
+    setAlistLoading(true);
+    setAlistError(null);
+    try {
+      const res = await fetch(
+        `/api/client/alist/list?host=${encodeURIComponent(alistHost.trim())}&path=${encodeURIComponent(path)}`,
+        { headers: (await import("../stores/authStore.ts")).useAuthStore.getState().authHeaders() },
+      );
+      const data = (await res.json()) as {
+        code?: number;
+        message?: string;
+        error?: string;
+        data?: { content?: Array<{ name: string; size?: number; is_dir?: boolean }> };
+      };
+      if (!res.ok || (data.code && data.code !== 200)) {
+        throw new Error(data.error ?? data.message ?? `HTTP ${res.status}`);
+      }
+      setAlistPath(path);
+      setAlistEntries(data.data?.content ?? []);
+    } catch (err) {
+      setAlistEntries([]);
+      setAlistError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAlistLoading(false);
+    }
+  }
+
+  async function downloadAlistFile(name: string) {
+    if (!client) return;
+    const fullPath = `${alistPath.replace(/\/$/, "")}/${name}`;
+    setAlistError(null);
+    try {
+      const res = await fetch(
+        `/api/client/alist/get?host=${encodeURIComponent(alistHost.trim())}&path=${encodeURIComponent(fullPath)}`,
+        { headers: (await import("../stores/authStore.ts")).useAuthStore.getState().authHeaders() },
+      );
+      const data = (await res.json()) as { data?: { raw_url?: string }; error?: string; message?: string };
+      const rawUrl = data.data?.raw_url;
+      if (!rawUrl) throw new Error(data.error ?? data.message ?? "No download URL returned");
+      const destination =
+        targetDir === "downloads" ? `downloads/${name}` : `instances/${targetDir}/${name}`;
+      await client.request("mcsl.download.create", { url: rawUrl, destination });
+      setQueueNotice(isZh ? `已加入下载队列：${destination}` : `Queued: ${destination}`);
+      setAlistOpen(false);
+      await refreshTasks();
+    } catch (err) {
+      setAlistError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   async function handleCancel(id: string) {
@@ -254,6 +315,17 @@ export function DownloadsPage() {
               placeholder={isZh ? "搜索核心..." : "Search cores..."}
             />
           </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              setAlistOpen(true);
+              void browseAlist(alistPath);
+            }}
+          >
+            <HardDrive className="h-3.5 w-3.5" />
+            AList
+          </Button>
           <Button
             size="sm"
             variant="secondary"
@@ -518,6 +590,83 @@ export function DownloadsPage() {
                   </Button>
                 </Modal.Footer>
               </form>
+            </Modal.Dialog>
+          </Modal.Container>
+        </Modal.Backdrop>
+      </Modal>
+
+      {/* Generic AList Browser Modal */}
+      <Modal isOpen={alistOpen} onOpenChange={setAlistOpen}>
+        <Modal.Backdrop>
+          <Modal.Container>
+            <Modal.Dialog>
+              <Modal.Header>
+                <Modal.Heading>{isZh ? "自定义 AList 镜像浏览" : "Custom AList Browser"}</Modal.Heading>
+              </Modal.Header>
+              <Modal.Body className="space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  <div className="min-w-48 flex-1">
+                    <Input value={alistHost} onChange={(e) => setAlistHost(e.target.value)} placeholder="https://mirrors.rainyun.com" />
+                  </div>
+                  <div className="w-36">
+                    <Input value={alistPath} onChange={(e) => setAlistPath(e.target.value)} placeholder="/" />
+                  </div>
+                  <Button size="sm" variant="primary" isDisabled={alistLoading} onClick={() => void browseAlist(alistPath)}>
+                    {isZh ? "浏览" : "Browse"}
+                  </Button>
+                </div>
+                {alistError && <p className="text-xs text-rose-500">{alistError}</p>}
+                <div className="max-h-72 overflow-y-auto rounded-lg border border-[var(--border)]">
+                  {alistPath !== "/" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const parts = alistPath.split("/").filter(Boolean);
+                        parts.pop();
+                        void browseAlist(`/${parts.join("/")}`);
+                      }}
+                      className="flex w-full items-center gap-2 border-b border-[var(--border)] px-3 py-2 text-left text-xs hover:bg-[var(--default)]"
+                    >
+                      <Folder className="h-3.5 w-3.5" /> ..
+                    </button>
+                  )}
+                  {alistEntries.map((item) => (
+                    <div
+                      key={item.name}
+                      className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-2 text-xs last:border-b-0"
+                    >
+                      {item.is_dir ? (
+                        <button
+                          type="button"
+                          onClick={() => void browseAlist(`${alistPath.replace(/\/$/, "")}/${item.name}`)}
+                          className="flex min-w-0 flex-1 items-center gap-2 truncate text-left font-medium text-[var(--brand-text)]"
+                        >
+                          <Folder className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{item.name}</span>
+                        </button>
+                      ) : (
+                        <>
+                          <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            isDisabled={connState !== "connected"}
+                            onClick={() => void downloadAlistFile(item.name)}
+                          >
+                            <Download className="h-3 w-3" />
+                            {isZh ? "下载" : "Get"}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </Modal.Body>
+              <Modal.Footer>
+                <Button variant="ghost" onClick={() => setAlistOpen(false)}>
+                  {t("action.cancel")}
+                </Button>
+              </Modal.Footer>
             </Modal.Dialog>
           </Modal.Container>
         </Modal.Backdrop>
