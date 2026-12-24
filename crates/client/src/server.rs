@@ -93,6 +93,8 @@ pub fn build_router(state: Arc<ClientState>) -> Router {
         )
         .route("/api/client/mirrors/{provider}", get(mirror_root))
         .route("/api/client/mirrors/{provider}/{*rest}", get(mirror_sub))
+        .route("/api/client/alist/list", get(alist_list_proxy))
+        .route("/api/client/alist/get", get(alist_get_proxy))
         .route("/proxy/{daemon_id}/api/v2", get(ws_proxy))
         .route(
             "/ext/{daemon_id}/{plugin_id}/{*path}",
@@ -690,15 +692,58 @@ fn is_allowed_daemon_helper_path(rest: &str) -> bool {
         ["slp", id] => Uuid::parse_str(id).is_ok(),
         ["components", id] => Uuid::parse_str(id).is_ok(),
         ["components", id, "toggle"] => Uuid::parse_str(id).is_ok(),
+        ["files", id] => Uuid::parse_str(id).is_ok(),
+        ["instances", id, "rename"] => Uuid::parse_str(id).is_ok(),
+        ["fs", id, "extract"] => Uuid::parse_str(id).is_ok(),
+        ["fs", id, "compress"] => Uuid::parse_str(id).is_ok(),
         _ => false,
     }
 }
 
-/// Authenticated allowlisted HTTP proxy for daemon helper endpoints (`slp`, `components`).
+async fn alist_list_proxy(
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    State(state): State<Arc<ClientState>>,
+) -> Response {
+    if let Err(resp) = require_user(&state, &headers, Some(&query)) {
+        return resp;
+    }
+    let Some(host) = query.get("host").map(|s| s.trim().trim_end_matches('/')) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "host required" })),
+        )
+            .into_response();
+    };
+    let path = query.get("path").map(String::as_str).unwrap_or("/");
+    crate::mirrors::proxy_alist(host, "/api/fs/list", path).await
+}
+
+async fn alist_get_proxy(
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    State(state): State<Arc<ClientState>>,
+) -> Response {
+    if let Err(resp) = require_user(&state, &headers, Some(&query)) {
+        return resp;
+    }
+    let Some(host) = query.get("host").map(|s| s.trim().trim_end_matches('/')) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "host required" })),
+        )
+            .into_response();
+    };
+    let path = query.get("path").map(String::as_str).unwrap_or("/");
+    crate::mirrors::proxy_alist(host, "/api/fs/get", path).await
+}
+
+/// Authenticated allowlisted HTTP proxy for daemon helper endpoints (`slp`, `components`, `files`, `instances/rename`, `fs/extract|compress`).
 /// Keeps MFP v2 `catalog.rs` frozen at 106 RPC methods while enforcing auth & TOFU pinning.
 async fn proxy_daemon_helper(
     method: axum::http::Method,
     Path((daemon_id, rest)): Path<(Uuid, String)>,
+    RawQuery(raw_query): RawQuery,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
     State(state): State<Arc<ClientState>>,
@@ -734,7 +779,12 @@ async fn proxy_daemon_helper(
         host_port.split(':').next().unwrap_or(host_port)
     };
 
-    let req_path = format!("/api/daemon/{clean_rest}");
+    let req_path = match raw_query.as_deref() {
+        Some(q) if !q.is_empty() && method == axum::http::Method::GET => {
+            format!("/api/daemon/{clean_rest}?{q}")
+        }
+        _ => format!("/api/daemon/{clean_rest}"),
+    };
     let mut raw_req = if method == axum::http::Method::POST {
         format!(
             "POST {req_path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

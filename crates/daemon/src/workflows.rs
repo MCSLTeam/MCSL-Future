@@ -34,6 +34,10 @@ pub struct DownloadTask {
     pub retries: u32,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub expected_sha1: Option<String>,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -170,7 +174,21 @@ impl WorkflowStore {
     }
 
     pub fn create_download(&self, url: String, destination: String) -> DownloadTask {
+        self.create_download_with_hashes(url, destination, None, None)
+    }
+
+    pub fn create_download_with_hashes(
+        &self,
+        url: String,
+        destination: String,
+        expected_sha1: Option<String>,
+        expected_sha256: Option<String>,
+    ) -> DownloadTask {
         let now = now_ms();
+        let norm = |s: Option<String>| {
+            s.map(|v| v.trim().to_ascii_lowercase())
+                .filter(|v| !v.is_empty())
+        };
         let task = DownloadTask {
             id: Uuid::new_v4(),
             url,
@@ -180,6 +198,8 @@ impl WorkflowStore {
             total_bytes: None,
             retries: 0,
             error: None,
+            expected_sha1: norm(expected_sha1),
+            expected_sha256: norm(expected_sha256),
             created_at_ms: now,
             updated_at_ms: now,
         };
@@ -217,7 +237,16 @@ impl WorkflowStore {
 
         handle.spawn(async move {
             me.update_download_status(task.id, "downloading", None, store.as_ref());
-            let result = run_streaming_download(&me, task.id, &task.url, &target, &token).await;
+            let result = run_streaming_download(
+                &me,
+                task.id,
+                &task.url,
+                &target,
+                task.expected_sha1.as_deref(),
+                task.expected_sha256.as_deref(),
+                &token,
+            )
+            .await;
             me.cancel_tokens
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -851,8 +880,11 @@ async fn run_streaming_download(
     task_id: Uuid,
     url: &str,
     target: &Path,
+    expected_sha1: Option<&str>,
+    expected_sha256: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<(), DownloadErr> {
+    use sha1::Digest as _;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| DownloadErr::Failed(e.to_string()))?;
     }
@@ -872,6 +904,8 @@ async fn run_streaming_download(
         .await
         .map_err(|e| DownloadErr::Failed(e.to_string()))?;
     let mut downloaded = 0u64;
+    let mut sha1_hasher = expected_sha1.map(|_| sha1::Sha1::new());
+    let mut sha256_hasher = expected_sha256.map(|_| sha2::Sha256::new());
     let mut stream = resp.bytes_stream();
 
     loop {
@@ -883,6 +917,12 @@ async fn run_streaming_download(
                         file.write_all(&bytes)
                             .await
                             .map_err(|e| DownloadErr::Failed(e.to_string()))?;
+                        if let Some(h) = sha1_hasher.as_mut() {
+                            h.update(&bytes);
+                        }
+                        if let Some(h) = sha256_hasher.as_mut() {
+                            sha2::Digest::update(h, &bytes);
+                        }
                         downloaded += bytes.len() as u64;
                         store.record_download_progress(task_id, downloaded, total);
                     }
@@ -895,11 +935,28 @@ async fn run_streaming_download(
     file.flush()
         .await
         .map_err(|e| DownloadErr::Failed(e.to_string()))?;
+
+    if let (Some(expected), Some(h)) = (expected_sha1, sha1_hasher) {
+        let actual = hex::encode(h.finalize());
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(DownloadErr::Failed(format!(
+                "SHA-1 mismatch: expected {expected}, got {actual}"
+            )));
+        }
+    }
+    if let (Some(expected), Some(h)) = (expected_sha256, sha256_hasher) {
+        let actual = hex::encode(sha2::Digest::finalize(h));
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(DownloadErr::Failed(format!(
+                "SHA-256 mismatch: expected {expected}, got {actual}"
+            )));
+        }
+    }
     Ok(())
 }
 
 /// Extract a `.tar.gz` archive into `dest`, rejecting any path traversal or absolute entry (Tar-Slip protection).
-fn extract_tar_gz_safely(archive_path: &Path, dest: &Path) -> Result<(), String> {
+pub(crate) fn extract_tar_gz_safely(archive_path: &Path, dest: &Path) -> Result<(), String> {
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let file = File::open(archive_path).map_err(|e| e.to_string())?;
     let dec = GzDecoder::new(file);
@@ -921,6 +978,30 @@ fn extract_tar_gz_safely(archive_path: &Path, dest: &Path) -> Result<(), String>
             ));
         }
         entry.unpack(dest.join(path)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Extract a `.zip` archive into `dest`, rejecting any path traversal or absolute entry (Zip-Slip protection).
+pub(crate) fn extract_zip_safely(archive_path: &Path, dest: &Path) -> Result<(), String> {
+    fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    let file = File::open(archive_path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel_path) = entry.enclosed_name() else {
+            return Err(format!("rejected unsafe zip entry path: {}", entry.name()));
+        };
+        let out_path = dest.join(rel_path);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut out_file = File::create(&out_path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }

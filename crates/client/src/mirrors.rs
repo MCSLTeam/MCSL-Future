@@ -195,3 +195,21 @@ pub async fn proxy_mirror(provider: &str, rest: &[&str]) -> Response {
             .into_response(),
     }
 }
+
+/// Proxy a user-configured AList server's `/api/fs/list` or `/api/fs/get` endpoint.
+pub async fn proxy_alist(host: &str, api_path: &str, fs_path: &str) -> Response {
+    if !host.starts_with("https://") && !host.starts_with("http://") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "AList host must start with http:// or https://" })),
+        )
+            .into_response();
+    }
+    let clean_path = if fs_path.starts_with('/') {
+        fs_path.to_owned()
+    } else {
+        format!("/{fs_path}")
+    };
+    let url = format!("{host}{api_path}?path={clean_path}");
+    fetch_json(url).await
+}

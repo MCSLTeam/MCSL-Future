@@ -42,6 +42,19 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
             "/api/daemon/components/{instance_id}/toggle",
             post(toggle_instance_component),
         )
+        .route("/api/daemon/files/{instance_id}", get(list_instance_files))
+        .route(
+            "/api/daemon/instances/{instance_id}/rename",
+            post(rename_instance_http),
+        )
+        .route(
+            "/api/daemon/fs/{instance_id}/extract",
+            post(extract_instance_archive),
+        )
+        .route(
+            "/api/daemon/fs/{instance_id}/compress",
+            post(compress_instance_entries),
+        )
         .route("/api/v2", get(ws_upgrade))
         .with_state(state)
 }
@@ -268,6 +281,168 @@ async fn instance_slp_ping(
     }
 }
 
+fn parse_toml_string_field(raw: &str, key: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            let rest = rest.trim_start();
+            if let Some(val_part) = rest.strip_prefix('=') {
+                let v = val_part.trim().trim_matches('"').trim_matches('\'');
+                if !v.is_empty() {
+                    return Some(v.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_yaml_string_field(raw: &str, key: &str) -> Option<String> {
+    for line in raw.lines() {
+        if line.starts_with(' ') || line.starts_with('\t') || line.trim_start().starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix(key)
+            && let Some(val_part) = rest.strip_prefix(':')
+        {
+            let v = val_part.trim().trim_matches('"').trim_matches('\'');
+            if !v.is_empty() {
+                return Some(v.to_owned());
+            }
+        }
+    }
+    None
+}
+
+struct ComponentMeta {
+    display_name: Option<String>,
+    version: Option<String>,
+    description: Option<String>,
+    client_only: bool,
+}
+
+fn read_jar_metadata(jar_path: &std::path::Path) -> ComponentMeta {
+    use std::io::Read as _;
+    let empty = ComponentMeta {
+        display_name: None,
+        version: None,
+        description: None,
+        client_only: false,
+    };
+    let Ok(file) = std::fs::File::open(jar_path) else {
+        return empty;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return empty;
+    };
+    let read_entry = |arch: &mut zip::ZipArchive<std::fs::File>, name: &str| -> Option<String> {
+        let mut entry = arch.by_name(name).ok()?;
+        if entry.size() > 256 * 1024 {
+            return None;
+        }
+        let mut buf = String::new();
+        entry.read_to_string(&mut buf).ok()?;
+        Some(buf)
+    };
+
+    // 1. Fabric (`fabric.mod.json`)
+    if let Some(raw) = read_entry(&mut archive, "fabric.mod.json")
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+    {
+        return ComponentMeta {
+            display_name: val
+                .get("name")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            version: val
+                .get("version")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            description: val
+                .get("description")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            client_only: val.get("environment").and_then(Value::as_str) == Some("client"),
+        };
+    }
+
+    // 2. Quilt (`quilt.mod.json`)
+    if let Some(raw) = read_entry(&mut archive, "quilt.mod.json")
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+    {
+        let meta = val.pointer("/quilt_loader/metadata");
+        return ComponentMeta {
+            display_name: meta
+                .and_then(|m| m.get("name"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            version: val
+                .pointer("/quilt_loader/version")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            description: meta
+                .and_then(|m| m.get("description"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            client_only: val
+                .pointer("/minecraft/environment")
+                .and_then(Value::as_str)
+                == Some("client"),
+        };
+    }
+
+    // 3. Forge / NeoForge (`META-INF/neoforge.mods.toml` or `META-INF/mods.toml`)
+    for toml_name in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+        if let Some(raw) = read_entry(&mut archive, toml_name) {
+            return ComponentMeta {
+                display_name: parse_toml_string_field(&raw, "displayName"),
+                version: parse_toml_string_field(&raw, "version"),
+                description: parse_toml_string_field(&raw, "description"),
+                client_only: raw.contains("clientSideOnly=true")
+                    || raw.contains("clientSideOnly = true"),
+            };
+        }
+    }
+
+    // 4. Bukkit / Paper / Spigot / Bungee (`paper-plugin.yml`, `plugin.yml`, `bungee.yml`)
+    for yml_name in ["paper-plugin.yml", "plugin.yml", "bungee.yml"] {
+        if let Some(raw) = read_entry(&mut archive, yml_name) {
+            return ComponentMeta {
+                display_name: parse_yaml_string_field(&raw, "name"),
+                version: parse_yaml_string_field(&raw, "version"),
+                description: parse_yaml_string_field(&raw, "description"),
+                client_only: false,
+            };
+        }
+    }
+
+    // 5. Velocity (`velocity-plugin.json`)
+    if let Some(raw) = read_entry(&mut archive, "velocity-plugin.json")
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+    {
+        return ComponentMeta {
+            display_name: val
+                .get("name")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            version: val
+                .get("version")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            description: val
+                .get("description")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            client_only: false,
+        };
+    }
+
+    empty
+}
+
 fn scan_component_dir(dir: &std::path::Path) -> Vec<Value> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -289,11 +464,15 @@ fn scan_component_dir(dir: &std::path::Path) -> Vec<Value> {
         } else {
             continue;
         };
+        let jar_meta = read_jar_metadata(&entry.path());
         out.push(json!({
-            "name": display_name,
+            "name": jar_meta.display_name.unwrap_or(display_name),
             "filename": filename,
             "enabled": enabled,
             "size_bytes": meta.len(),
+            "version": jar_meta.version,
+            "description": jar_meta.description,
+            "client_only": jar_meta.client_only,
         }));
     }
     out.sort_by(|a, b| {
@@ -368,6 +547,203 @@ async fn toggle_instance_component(
         return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
     }
     Json(json!({ "filename": next_filename, "enabled": enabled })).into_response()
+}
+
+async fn list_instance_files(
+    Path(instance_id): Path<Uuid>,
+    Query(query): Query<HashMap<String, String>>,
+    State(state): State<Arc<DaemonState>>,
+) -> Response {
+    let Some(cwd) = instance_cwd_for(&state, instance_id) else {
+        return (StatusCode::NOT_FOUND, "instance dir unavailable").into_response();
+    };
+    let Ok(scoped) = ScopedFs::new(&cwd) else {
+        return Json(json!({ "entries": [] })).into_response();
+    };
+    let rel = query
+        .get("path")
+        .map(String::as_str)
+        .unwrap_or(".")
+        .trim_start_matches('/');
+    let target = if rel.is_empty() { "." } else { rel };
+    let Ok(dir) = scoped.resolve(target) else {
+        return (StatusCode::FORBIDDEN, "forbidden path").into_response();
+    };
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Json(json!({ "entries": [] })).into_response();
+    };
+    let mut entries = Vec::new();
+    for item in rd.flatten() {
+        let Ok(meta) = item.metadata() else {
+            continue;
+        };
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64);
+        entries.push(json!({
+            "name": item.file_name().to_string_lossy().into_owned(),
+            "is_dir": meta.is_dir(),
+            "size": meta.len(),
+            "modified_ms": modified_ms,
+        }));
+    }
+    entries.sort_by(|a, b| {
+        let ad = a.get("is_dir").and_then(Value::as_bool).unwrap_or(false);
+        let bd = b.get("is_dir").and_then(Value::as_bool).unwrap_or(false);
+        bd.cmp(&ad).then_with(|| {
+            a.get("name")
+                .and_then(Value::as_str)
+                .cmp(&b.get("name").and_then(Value::as_str))
+        })
+    });
+    Json(json!({ "entries": entries })).into_response()
+}
+
+#[derive(Deserialize)]
+struct RenameInstanceReq {
+    name: String,
+}
+
+async fn rename_instance_http(
+    Path(instance_id): Path<Uuid>,
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<RenameInstanceReq>,
+) -> Response {
+    let next_name = body.name.trim();
+    if next_name.is_empty() || next_name.len() > 128 {
+        return (StatusCode::BAD_REQUEST, "invalid instance name").into_response();
+    }
+    let Some(mut inst) =
+        mcsl_core::repository::InstanceRepository::get(state.store.as_ref(), instance_id)
+    else {
+        return (StatusCode::NOT_FOUND, "instance not found").into_response();
+    };
+    let expected = inst.version;
+    inst.name = next_name.to_owned();
+    inst.updated_at_ms = now_ms();
+    match mcsl_core::repository::InstanceRepository::update_cas(
+        state.store.as_ref(),
+        expected,
+        inst.clone(),
+    ) {
+        Ok(updated) => Json(json!({ "instance": updated })).into_response(),
+        Err(err) => (StatusCode::CONFLICT, format!("{err:?}")).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ExtractArchiveReq {
+    path: String,
+    dest_dir: Option<String>,
+}
+
+async fn extract_instance_archive(
+    Path(instance_id): Path<Uuid>,
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<ExtractArchiveReq>,
+) -> Response {
+    let Some(cwd) = instance_cwd_for(&state, instance_id) else {
+        return (StatusCode::NOT_FOUND, "instance dir unavailable").into_response();
+    };
+    let Ok(scoped) = ScopedFs::new(&cwd) else {
+        return (StatusCode::NOT_FOUND, "instance dir not found").into_response();
+    };
+    let Ok(archive) = scoped.resolve(body.path.trim_start_matches('/')) else {
+        return (StatusCode::FORBIDDEN, "forbidden archive path").into_response();
+    };
+    if !archive.is_file() {
+        return (StatusCode::NOT_FOUND, "archive not found").into_response();
+    }
+    let dest_rel = body
+        .dest_dir
+        .as_deref()
+        .map(|s| s.trim_start_matches('/'))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(".");
+    let Ok(dest) = scoped.resolve(dest_rel) else {
+        return (StatusCode::FORBIDDEN, "forbidden destination path").into_response();
+    };
+    let lower = body.path.to_ascii_lowercase();
+    let res = if lower.ends_with(".zip") {
+        crate::workflows::extract_zip_safely(&archive, &dest)
+    } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        crate::workflows::extract_tar_gz_safely(&archive, &dest)
+    } else {
+        return (StatusCode::BAD_REQUEST, "unsupported archive format").into_response();
+    };
+    match res {
+        Ok(()) => Json(json!({ "ok": true, "dest": dest_rel })).into_response(),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CompressEntriesReq {
+    paths: Vec<String>,
+    archive_name: String,
+}
+
+async fn compress_instance_entries(
+    Path(instance_id): Path<Uuid>,
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<CompressEntriesReq>,
+) -> Response {
+    if body.paths.is_empty() {
+        return (StatusCode::BAD_REQUEST, "no paths provided").into_response();
+    }
+    let raw_name = body.archive_name.trim().trim_start_matches('/');
+    if raw_name.is_empty() || raw_name.contains("..") {
+        return (StatusCode::BAD_REQUEST, "invalid archive name").into_response();
+    }
+    let archive_name = if raw_name.ends_with(".tar.gz") || raw_name.ends_with(".tgz") {
+        raw_name.to_owned()
+    } else {
+        format!("{raw_name}.tar.gz")
+    };
+    let Some(cwd) = instance_cwd_for(&state, instance_id) else {
+        return (StatusCode::NOT_FOUND, "instance dir unavailable").into_response();
+    };
+    let Ok(scoped) = ScopedFs::new(&cwd) else {
+        return (StatusCode::NOT_FOUND, "instance dir not found").into_response();
+    };
+    let Ok(out_path) = scoped.resolve(&archive_name) else {
+        return (StatusCode::FORBIDDEN, "forbidden archive path").into_response();
+    };
+    let Ok(out_file) = std::fs::File::create(&out_path) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to create archive",
+        )
+            .into_response();
+    };
+    let enc = flate2::write::GzEncoder::new(out_file, flate2::Compression::default());
+    let mut tar_builder = tar::Builder::new(enc);
+    for rel in &body.paths {
+        let clean = rel.trim_start_matches('/');
+        let Ok(src) = scoped.resolve(clean) else {
+            return (StatusCode::FORBIDDEN, "forbidden source path").into_response();
+        };
+        let entry_name = std::path::Path::new(clean)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(clean);
+        let r = if src.is_dir() {
+            tar_builder.append_dir_all(entry_name, &src)
+        } else if src.is_file() {
+            tar_builder.append_path_with_name(&src, entry_name)
+        } else {
+            Ok(())
+        };
+        if let Err(err) = r {
+            return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
+        }
+    }
+    if let Err(err) = tar_builder.finish() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
+    }
+    Json(json!({ "ok": true, "archive": archive_name })).into_response()
 }
 
 fn extension_content_type(path: &str) -> &'static str {

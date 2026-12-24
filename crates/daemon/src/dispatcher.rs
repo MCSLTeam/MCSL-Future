@@ -279,8 +279,45 @@ pub fn spawn_background_tasks(state: Arc<DaemonState>) {
                 _ = ticker.tick() => {
                     let ts = now_ms();
                     let uptime = (ts - mon_state.start_timestamp_ms).max(0);
-                    let count = InstanceRepository::list(mon_state.store.as_ref()).len();
+                    let list = InstanceRepository::list(mon_state.store.as_ref());
+                    let count = list.len();
                     let _ = mon_state.monitor.sample(ts, uptime, count);
+                    // Detect instance crashes automatically in the background and fire `instance_crashed` rules.
+                    for mut inst in list {
+                        let snap = mon_state.processes.status(inst.id);
+                        if inst.observed_state != snap.observed_state {
+                            let was_active = matches!(
+                                inst.observed_state,
+                                ObservedProcessState::Starting | ObservedProcessState::Running
+                            );
+                            let expected = inst.version;
+                            inst.observed_state = snap.observed_state;
+                            if matches!(
+                                snap.observed_state,
+                                ObservedProcessState::Stopped | ObservedProcessState::Crashed
+                            ) {
+                                inst.desired_state = DesiredState::Stopped;
+                            }
+                            inst.updated_at_ms = now_ms();
+                            let _ = InstanceRepository::update_cas(
+                                mon_state.store.as_ref(),
+                                expected,
+                                inst.clone(),
+                            );
+                            if was_active && snap.observed_state == ObservedProcessState::Crashed {
+                                let st = Arc::clone(&mon_state);
+                                let iid = inst.id;
+                                let code = snap.exit_code;
+                                tokio::task::spawn_blocking(move || {
+                                    st.webhooks.dispatch_event(
+                                        "instance.crashed",
+                                        json!({ "instance_id": iid, "exit_code": code }),
+                                    );
+                                    evaluate_event_rules(&st, iid, "instance_crashed", None);
+                                });
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -455,74 +492,122 @@ fn evaluate_event_rules(state: &DaemonState, instance_id: Uuid, trigger: &str, l
         if rule.get("enabled").and_then(Value::as_bool) == Some(false) {
             continue;
         }
-        let rule_trigger = rule.get("trigger").and_then(Value::as_str).unwrap_or("");
-        if rule_trigger != trigger {
+        let name = rule.get("name").and_then(Value::as_str).unwrap_or("rule");
+
+        // Support both WPF multi-trigger (`triggers: [{ type, keyword? }]`) and legacy single `trigger`.
+        let matched = if let Some(triggers) = rule.get("triggers").and_then(Value::as_array) {
+            triggers.iter().any(|t| {
+                let t_type = t.get("type").and_then(Value::as_str).unwrap_or("");
+                if t_type != trigger {
+                    return false;
+                }
+                if trigger == "console_output" {
+                    let kw = t
+                        .get("keyword")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    match line {
+                        Some(text) if !kw.is_empty() => {
+                            text.to_lowercase().contains(&kw.to_lowercase())
+                        }
+                        _ => false,
+                    }
+                } else {
+                    true
+                }
+            })
+        } else {
+            let rule_trigger = rule.get("trigger").and_then(Value::as_str).unwrap_or("");
+            if rule_trigger != trigger {
+                false
+            } else if trigger == "console_output" {
+                let kw = rule
+                    .get("keyword")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                match line {
+                    Some(text) if !kw.is_empty() => {
+                        text.to_lowercase().contains(&kw.to_lowercase())
+                    }
+                    _ => false,
+                }
+            } else {
+                true
+            }
+        };
+
+        if !matched {
             continue;
         }
-        let name = rule.get("name").and_then(Value::as_str).unwrap_or("rule");
-        let action = rule.get("action").and_then(Value::as_str).unwrap_or("");
-        let payload = rule.get("payload").and_then(Value::as_str).unwrap_or("");
 
-        if trigger == "console_output" {
-            let keyword = rule
-                .get("keyword")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let Some(text) = line else {
-                continue;
-            };
-            if keyword.is_empty() || !text.to_lowercase().contains(&keyword.to_lowercase()) {
-                continue;
+        // Support both WPF multi-action (`actions: [{ type, payload? }]`) and legacy single `action`.
+        let mut actions_to_run: Vec<(String, String)> = Vec::new();
+        if let Some(actions) = rule.get("actions").and_then(Value::as_array) {
+            for a in actions {
+                let a_type = a.get("type").and_then(Value::as_str).unwrap_or("");
+                let a_payload = a.get("payload").and_then(Value::as_str).unwrap_or("");
+                if !a_type.is_empty() {
+                    actions_to_run.push((a_type.to_owned(), a_payload.to_owned()));
+                }
+            }
+        } else {
+            let a_type = rule.get("action").and_then(Value::as_str).unwrap_or("");
+            let a_payload = rule.get("payload").and_then(Value::as_str).unwrap_or("");
+            if !a_type.is_empty() {
+                actions_to_run.push((a_type.to_owned(), a_payload.to_owned()));
             }
         }
 
-        match action {
-            "send_command" => {
-                if !payload.trim().is_empty() {
-                    let _ = state.processes.send_command(instance_id, payload.trim());
+        for (action, payload) in actions_to_run {
+            match action.as_str() {
+                "send_command" => {
+                    if !payload.trim().is_empty() {
+                        let _ = state.processes.send_command(instance_id, payload.trim());
+                    }
                 }
-            }
-            "notify" => {
-                state.webhooks.dispatch_event(
-                    "automation.notify",
-                    json!({
-                        "instance_id": instance_id,
-                        "rule": name,
-                        "trigger": trigger,
-                        "line": line,
-                        "source": "event_rule",
-                    }),
-                );
-            }
-            "backup" => {
-                if let Ok(backup) = state.workflows.create_backup(
-                    instance_id,
-                    format!("rule:{name}"),
-                    state.data_root.as_deref(),
-                ) {
+                "notify" => {
                     state.webhooks.dispatch_event(
-                        "backup.completed",
-                        json!({ "backup_id": backup.id, "instance_id": instance_id, "source": "event_rule" }),
+                        "automation.notify",
+                        json!({
+                            "instance_id": instance_id,
+                            "rule": name,
+                            "trigger": trigger,
+                            "line": line,
+                            "message": (!payload.trim().is_empty()).then_some(payload.trim()),
+                            "source": "event_rule",
+                        }),
                     );
                 }
+                "backup" => {
+                    if let Ok(backup) = state.workflows.create_backup(
+                        instance_id,
+                        format!("rule:{name}"),
+                        state.data_root.as_deref(),
+                    ) {
+                        state.webhooks.dispatch_event(
+                            "backup.completed",
+                            json!({ "backup_id": backup.id, "instance_id": instance_id, "source": "event_rule" }),
+                        );
+                    }
+                }
+                "stop" if trigger != "instance_stopped" => {
+                    let _ = state.processes.stop(instance_id);
+                }
+                "restart" if trigger != "instance_started" => {
+                    restart_instance_from_meta(state, instance_id);
+                }
+                _ => {}
             }
-            "stop" if trigger != "instance_stopped" => {
-                let _ = state.processes.stop(instance_id);
-            }
-            "restart" if trigger != "instance_started" => {
-                restart_instance_from_meta(state, instance_id);
-            }
-            _ => {}
+            state.audit.record(
+                now_ms(),
+                "event_rules",
+                format!("event_rule.action.{action}"),
+                Some(instance_id.to_string()),
+                json!({ "name": name, "trigger": trigger }),
+            );
         }
-
-        state.audit.record(
-            now_ms(),
-            "event_rules",
-            format!("event_rule.action.{action}"),
-            Some(instance_id.to_string()),
-            json!({ "name": name, "trigger": trigger }),
-        );
     }
 }
 
@@ -1476,7 +1561,22 @@ fn dispatch_request_inner(
             {
                 return map_fs_error(id, err);
             }
-            let task = state.workflows.create_download(url, destination);
+            let expected_sha1 = params
+                .get("expected_sha1")
+                .or_else(|| params.get("sha1"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let expected_sha256 = params
+                .get("expected_sha256")
+                .or_else(|| params.get("sha256"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let task = state.workflows.create_download_with_hashes(
+                url,
+                destination,
+                expected_sha1,
+                expected_sha256,
+            );
             state.workflows.save_to_store(state.store.as_ref());
             if let Some(fs_root) = state.data_fs.clone() {
                 state
